@@ -3,3 +3,4 @@ google-genai==3.6.1
 pymupdf==2.2
 python-dotenv==1.2.4
 sentence-transformers==6.3.0
+pytest==9.2.0
