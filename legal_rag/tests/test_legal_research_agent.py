@@ -69,3 +69,24 @@ def test_research_sans_sources_explique_limitation():
     res = agent.research(_sample_clause())
     assert res.sources == []
     assert len(res.limitations) == 1
+def test_research_filtre_juridiction_et_signale_absence():
+    class JurisdictionAwareRetriever:
+        def __init__(self) -> None:
+            self.last_jurisdiction = None
+
+        def retrieve(self, query: str, **kwargs) -> list[RetrievedSource]:
+            self.last_jurisdiction = kwargs.get("jurisdiction")
+            return []
+
+    retriever = JurisdictionAwareRetriever()
+    agent = LegalResearchAgent(retriever=retriever)
+    clause = ClauseInput.from_dict({
+        "contract_id": "c1",
+        "clause_id": "cl1",
+        "text": "Clause soumise au droit francais.",
+        "jurisdiction": "FR",
+    })
+    res = agent.research(clause)
+    assert retriever.last_jurisdiction == "FR"
+    assert res.sources == []
+    assert any("FR" in lim for lim in res.limitations)

@@ -39,7 +39,7 @@ class LegalResearchAgent:
         retriever: LegalRetriever | None = None,
         *,
         filter_by_language: bool = False,
-        filter_by_jurisdiction: bool = False,
+        filter_by_jurisdiction: bool = True,
     ) -> None:
         self.retriever = retriever or LegalRetriever()
         self.filter_by_language = filter_by_language
@@ -49,7 +49,11 @@ class LegalResearchAgent:
         """Execute la recherche et retourne sources + limites eventuelles."""
         query = build_search_query(clause)
         language = clause.language if self.filter_by_language else None
-        jurisdiction = clause.jurisdiction if self.filter_by_jurisdiction else None
+        jurisdiction = (
+            clause.jurisdiction
+            if self.filter_by_jurisdiction and clause.jurisdiction != "unknown"
+            else None
+        )
 
         sources = self.retriever.retrieve(
             query,
@@ -59,9 +63,14 @@ class LegalResearchAgent:
 
         limitations: list[str] = []
         if not sources:
-            limitations.append(
-                "Aucune source juridique suffisamment pertinente n'a ete trouvee dans la base."
-            )
+            if jurisdiction:
+                limitations.append(
+                    f"Aucune source juridique pertinente n'a ete trouvee pour la juridiction '{jurisdiction}'."
+                )
+            else:
+                limitations.append(
+                    "Aucune source juridique suffisamment pertinente n'a ete trouvee dans la base."
+                )
         elif any(s.source_type == "benchmark_dataset" for s in sources):
             limitations.append(
                 "Certaines sources proviennent d'un dataset de benchmark et non d'un texte juridique officiel."

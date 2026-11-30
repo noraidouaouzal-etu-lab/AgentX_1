@@ -22,7 +22,8 @@ Analyse la clause contractuelle ci-dessous en t'appuyant UNIQUEMENT sur les sour
 Regles strictes :
 1. Cite explicitement les sources utilisees (titre et article/section).
 2. N'invente AUCUNE loi, AUCUN article et AUCUN fait absent des sources.
-3. Reponds UNIQUEMENT avec un objet JSON valide (sans texte autour), contenant exactement ces 4 cles :
+3. Verifie le champ d'application de chaque source (ex: bail, vente immobiliere, cautionnement) : si un article ne s'applique qu'a un regime particulier, ne le presente pas comme une obligation generale et signale cette reserve dans "limitations".
+4. Reponds UNIQUEMENT avec un objet JSON valide (sans texte autour), contenant exactement ces 4 cles :
    - "explanation": explication juridique claire fondee sur les sources
    - "suggested_revision": proposition de reformulation plus equilibree et securisee de la clause
    - "changes_explanation": explication des modifications proposees
