@@ -1,4 +1,4 @@
-"""Outil en ligne de commande pour indexer la base et tester analyser_clause."""
+"""Outil en ligne de commande pour indexer, evaluer et tester analyser_clause."""
 from __future__ import annotations
 
 import argparse
@@ -7,8 +7,10 @@ import sys
 from pathlib import Path
 
 from legal_rag import analyser_clause
+from legal_rag.evaluation import DEFAULT_BENCHMARK_CASES, evaluate_retrieval
 from legal_rag.indexer import ChromaIndexer
 from legal_rag.ingestion import ingest_directory, ingest_file
+from legal_rag.research_agent import LegalResearchAgent
 
 
 def cmd_index(args: argparse.Namespace) -> None:
@@ -55,6 +57,11 @@ def cmd_demo(_args: argparse.Namespace) -> None:
     print(json.dumps(resultat, indent=2, ensure_ascii=False))
 
 
+def cmd_eval(_args: argparse.Namespace) -> None:
+    report = evaluate_retrieval(DEFAULT_BENCHMARK_CASES, LegalResearchAgent())
+    print(json.dumps(report.to_dict(), indent=2, ensure_ascii=False))
+
+
 def main() -> None:
     sys.stdout.reconfigure(errors="replace")
     parser = argparse.ArgumentParser(description="CLI du module Legal RAG")
@@ -70,6 +77,9 @@ def main() -> None:
 
     p_demo = sub.add_parser("demo", help="Tester analyser_clause en conditions reelles")
     p_demo.set_defaults(func=cmd_demo)
+
+    p_eval = sub.add_parser("eval", help="Evaluer le retriever sur le jeu de test")
+    p_eval.set_defaults(func=cmd_eval)
 
     args = parser.parse_args()
     args.func(args)
