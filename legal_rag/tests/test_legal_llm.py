@@ -50,3 +50,24 @@ def test_gemini_client_avec_client_injecte():
     result = client.generate_json("Analyse cette clause")
     assert result == {"explanation": "clair"}
     assert fake.models.last_call == ("gemini-test", "Analyse cette clause")
+
+
+def test_gemini_client_fallback_sur_erreur_modele():
+    class FlakyModels:
+        def __init__(self) -> None:
+            self.calls = []
+
+        def generate_content(self, model: str, contents: str):
+            self.calls.append(model)
+            if model == "modele-sature":
+                raise RuntimeError("503 unavailable")
+            return SimpleNamespace(text="OK fallback")
+
+    fake = SimpleNamespace(models=FlakyModels())
+    client = GeminiClient(
+        model="modele-sature",
+        client=fake,
+        fallback_models=("modele-secours",),
+    )
+    assert client.generate("Test") == "OK fallback"
+    assert fake.models.calls == ["modele-sature", "modele-secours"]
