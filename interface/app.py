@@ -4,6 +4,7 @@ from __future__ import annotations
 import html
 import json
 import sys
+import tempfile
 from pathlib import Path
 
 import streamlit as st
@@ -12,6 +13,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from document_analysis.pipeline import analyze_pdf_contract
 from legal_rag import analyser_clause
 from legal_rag.config import get_settings
 from legal_rag.evaluation import DEFAULT_BENCHMARK_CASES, evaluate_retrieval
@@ -39,6 +41,7 @@ RISK_LABELS = {
     "Faible": "LOW",
 }
 RISK_BY_CODE = {v: k for k, v in RISK_LABELS.items()}
+RISK_FR = {"HIGH": "Élevé", "MEDIUM": "Moyen", "LOW": "Faible"}
 
 SOURCE_TYPE_LABELS = {
     "legal_text": "Texte officiel",
@@ -300,6 +303,17 @@ st.markdown(
         margin-bottom: 1.1rem;
         box-shadow: 0 8px 20px rgba(245, 158, 11, 0.22);
     }
+    .risk-badge {
+        display: inline-block;
+        padding: 0.22rem 0.7rem;
+        border-radius: 999px;
+        font-size: 0.75rem;
+        font-weight: 800;
+        margin-right: 0.45rem;
+    }
+    .risk-HIGH { background: #FEE2E2; color: #B91C1C; }
+    .risk-MEDIUM { background: #FEF3C7; color: #B45309; }
+    .risk-LOW { background: #DCFCE7; color: #15803D; }
     .source-card {
         background: #FFFFFF;
         border: 1px solid #E2E8F0;
@@ -341,6 +355,86 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
+
+def _render_analysis_result(clause_text: str, result: dict) -> None:
+    """Affiche proprement la sortie de analyser_clause."""
+    if result.get("status") == "ok":
+        st.markdown(
+            '<div class="status-ok">✓ Analyse complète — Fondée sur les articles officiels retrouvés</div>',
+            unsafe_allow_html=True,
+        )
+    else:
+        st.markdown(
+            '<div class="status-warn">⚠ Sources insuffisantes — Le système s\'abstient pour garantir la fiabilité</div>',
+            unsafe_allow_html=True,
+        )
+
+    c1, c2 = st.columns(2)
+    with c1:
+        st.markdown(
+            f'<div class="clause-card card-original">'
+            f'<div class="card-label">🔴 Clause initiale</div>'
+            f'<div>{html.escape(clause_text)}</div>'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
+    with c2:
+        revision_text = (
+            result.get("suggested_revision")
+            or "Aucune reformulation générée : aucune source compatible n'est disponible pour cette juridiction."
+        )
+        st.markdown(
+            f'<div class="clause-card card-revision">'
+            f'<div class="card-label">🟢 Reformulation recommandée</div>'
+            f'<div>{html.escape(revision_text)}</div>'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
+
+    if result.get("explanation"):
+        st.markdown(
+            f'<div class="clause-card card-explanation">'
+            f'<div class="card-label">📘 Analyse juridique</div>'
+            f'<div>{html.escape(result["explanation"])}</div>'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
+
+    if result.get("changes_explanation"):
+        st.markdown(
+            f'<div class="clause-card">'
+            f'<div class="card-label">🛠️ Synthèse des améliorations</div>'
+            f'<div>{html.escape(result["changes_explanation"])}</div>'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
+
+    if result.get("retrieved_sources"):
+        st.markdown("#### 📖 Références juridiques citées")
+        for src in result["retrieved_sources"]:
+            pct = min(100, max(0, round(src["score"] * 100, 1)))
+            type_fr = SOURCE_TYPE_LABELS.get(src["source_type"], src["source_type"])
+            st.markdown(
+                f'<div class="source-card">'
+                f'<strong>{html.escape(src["location"])}</strong> — {html.escape(src["title"])} '
+                f'&nbsp;•&nbsp; <span style="color:#4F46E5;font-weight:800;">Pertinence {pct} %</span> '
+                f'&nbsp;•&nbsp; <span style="color:#059669;font-weight:700;">{html.escape(type_fr)}</span>'
+                f'<div class="score-bar-bg"><div class="score-bar-fill" style="width:{pct}%;"></div></div>'
+                f'<div style="color:#334155;font-size:0.93rem;">{html.escape(src["passage"])}</div>'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
+
+    if result.get("limitations"):
+        with st.container(border=True):
+            st.markdown("**⚠️ Limites et points d'attention**")
+            for lim in result["limitations"]:
+                st.write(f"- {lim}")
+
+    if result.get("disclaimer"):
+        st.caption(f"⚖️ {result['disclaimer']}")
+
+
 settings = get_settings()
 try:
     nb_chunks = ChromaIndexer().count()
@@ -357,7 +451,7 @@ st.markdown(
         </div>
         <p class="hero-title">⚖️ AgentX Legal — Assistant Juridique Intelligent</p>
         <p class="hero-sub">
-            Analyse des risques contractuels, recherche documentaire certifiée et rédaction assistée de clauses conformes
+            Audit automatisé de contrats PDF, détection des risques, recherche juridique certifiée et reformulation assistée
         </p>
     </div>
     """,
@@ -415,23 +509,129 @@ with st.sidebar:
         unsafe_allow_html=True,
     )
     st.markdown(
-        "**Engagements de conformité :**\n"
-        "- Sources officielles vérifiables\n"
-        "- Respect strict de la juridiction\n"
-        "- Transparence des limites\n"
-        "- Aide à la décision (non substitutif à un avocat)"
+        "**Pipeline intégré :**\n"
+        "- Extraction & compréhension PDF\n"
+        "- Détection & scoring des risques\n"
+        "- Recherche juridique (ChromaDB)\n"
+        "- Reformulation sourcée (LLM)"
     )
 
-tab_analyse, tab_search, tab_json, tab_eval = st.tabs(
+tab_pdf, tab_clause, tab_search, tab_eval = st.tabs(
     [
-        "✨ Analyse & Reformulation",
+        "📄 Audit complet (PDF)",
+        "✨ Analyse d'une clause",
         "🔎 Explorer le D.O.C.",
-        "📥 Importer un Contrat (JSON)",
         "📊 Performance & Qualité",
     ]
 )
 
-with tab_analyse:
+with tab_pdf:
+    with st.container(border=True):
+        st.markdown("#### 📄 Charger un contrat PDF pour un audit complet")
+        col_u1, col_u2 = st.columns([2, 1])
+        with col_u1:
+            uploaded_pdf = st.file_uploader(
+                "Déposez un contrat au format PDF", type=["pdf"]
+            )
+        with col_u2:
+            pdf_jurisdiction_label = st.selectbox(
+                "Droit applicable au contrat",
+                list(JURISDICTION_LABELS.keys()),
+                key="pdf_jur",
+            )
+
+        sample_path = PROJECT_ROOT / "tests" / "real_contract.pdf"
+        use_sample = False
+        if uploaded_pdf is None and sample_path.exists():
+            use_sample = st.checkbox(
+                "Utiliser le contrat de démonstration inclus (`tests/real_contract.pdf`)",
+                value=False,
+            )
+
+        run_pdf_btn = st.button("🚀 Lancer l'audit complet du contrat", type="primary")
+
+    if run_pdf_btn:
+        target_path: Path | None = None
+        temp_file_path: Path | None = None
+
+        if uploaded_pdf is not None:
+            with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
+                tmp.write(uploaded_pdf.read())
+                temp_file_path = Path(tmp.name)
+            target_path = temp_file_path
+        elif use_sample:
+            target_path = sample_path
+        else:
+            st.warning("Veuillez déposer un fichier PDF ou cocher le contrat de démonstration.")
+
+        if target_path is not None:
+            try:
+                with st.spinner("Extraction des clauses, évaluation des risques et recherche D.O.C. en cours..."):
+                    full_report = analyze_pdf_contract(
+                        str(target_path),
+                        jurisdiction=JURISDICTION_LABELS[pdf_jurisdiction_label],
+                    )
+                st.session_state["last_pdf_report"] = full_report
+            except Exception as exc:
+                st.error(f"Impossible d'analyser le PDF : {exc}")
+            finally:
+                if temp_file_path is not None and temp_file_path.exists():
+                    temp_file_path.unlink(missing_ok=True)
+
+    if "last_pdf_report" in st.session_state:
+        report = st.session_state["last_pdf_report"]
+        extraction = report["extraction"]
+        analysis = report["contract_analysis"]
+        clauses = analysis.get("clauses", [])
+
+        high_cnt = sum(1 for c in clauses if c.get("risk_level") == "HIGH")
+        med_cnt = sum(1 for c in clauses if c.get("risk_level") == "MEDIUM")
+        low_cnt = sum(1 for c in clauses if c.get("risk_level") == "LOW")
+
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Pages extraites", extraction.get("total_pages", 0))
+        m2.metric("Clauses détectées", len(clauses))
+        m3.metric("Risques Élevés / Moyens", f"{high_cnt} / {med_cnt}")
+        m4.metric("Risques Faibles", low_cnt)
+
+        parties = analysis.get("parties", [])
+        if parties:
+            with st.expander("👥 Parties identifiées dans le contrat"):
+                for p in parties:
+                    st.write(f"- {p}")
+
+        risk_filter = st.multiselect(
+            "Filtrer par niveau de risque",
+            ["HIGH", "MEDIUM", "LOW"],
+            default=["HIGH", "MEDIUM", "LOW"],
+            format_func=lambda x: RISK_FR.get(x, x),
+        )
+
+        for idx, clause in enumerate(clauses, start=1):
+            lvl = clause.get("risk_level", "LOW")
+            if lvl not in risk_filter:
+                continue
+            title_c = clause.get("title") or f"Clause {idx}"
+            page_c = clause.get("page", "?")
+            legal = clause.get("legal_analysis", {})
+            header = f"{title_c}  •  Page {page_c}  •  Risque : {RISK_FR.get(lvl, lvl)}"
+            with st.expander(header, expanded=(lvl == "HIGH")):
+                st.markdown(
+                    f'<span class="risk-badge risk-{html.escape(lvl)}">Risque {html.escape(RISK_FR.get(lvl, lvl))}</span> '
+                    f'<span style="color:#475569;font-size:0.88rem;">{html.escape(clause.get("reason", ""))}</span>',
+                    unsafe_allow_html=True,
+                )
+                st.write("")
+                _render_analysis_result(clause.get("text", ""), legal)
+
+        st.download_button(
+            "⬇️ Télécharger le rapport complet (JSON)",
+            data=json.dumps(report, indent=2, ensure_ascii=False),
+            file_name="rapport_audit_contrat.json",
+            mime="application/json",
+        )
+
+with tab_clause:
     with st.container(border=True):
         preset_name = st.selectbox(
             "Modèle de clause à analyser", list(PRESETS.keys())
@@ -485,89 +685,13 @@ with tab_analyse:
         with st.spinner("Consultation de la base juridique et rédaction en cours..."):
             result = analyser_clause(payload)
 
-        if result["status"] == "ok":
-            st.markdown(
-                '<div class="status-ok">✓ Analyse complète — Fondée sur les articles officiels retrouvés</div>',
-                unsafe_allow_html=True,
-            )
-        else:
-            st.markdown(
-                '<div class="status-warn">⚠ Sources insuffisantes — Le système s\'abstient pour garantir la fiabilité</div>',
-                unsafe_allow_html=True,
-            )
-
-        c1, c2 = st.columns(2)
-        with c1:
-            st.markdown(
-                f'<div class="clause-card card-original">'
-                f'<div class="card-label">🔴 Clause initiale</div>'
-                f'<div>{html.escape(clause_text)}</div>'
-                f'</div>',
-                unsafe_allow_html=True,
-            )
-        with c2:
-            revision_text = (
-                result["suggested_revision"]
-                or "Aucune reformulation générée : aucune source compatible n'est disponible pour cette juridiction."
-            )
-            st.markdown(
-                f'<div class="clause-card card-revision">'
-                f'<div class="card-label">🟢 Reformulation recommandée</div>'
-                f'<div>{html.escape(revision_text)}</div>'
-                f'</div>',
-                unsafe_allow_html=True,
-            )
-
-        if result["explanation"]:
-            st.markdown(
-                f'<div class="clause-card card-explanation">'
-                f'<div class="card-label">📘 Analyse juridique</div>'
-                f'<div>{html.escape(result["explanation"])}</div>'
-                f'</div>',
-                unsafe_allow_html=True,
-            )
-
-        if result["changes_explanation"]:
-            st.markdown(
-                f'<div class="clause-card">'
-                f'<div class="card-label">🛠️ Synthèse des améliorations</div>'
-                f'<div>{html.escape(result["changes_explanation"])}</div>'
-                f'</div>',
-                unsafe_allow_html=True,
-            )
-
-        if result["retrieved_sources"]:
-            st.markdown("#### 📖 Références juridiques citées")
-            for src in result["retrieved_sources"]:
-                pct = min(100, max(0, round(src["score"] * 100, 1)))
-                type_fr = SOURCE_TYPE_LABELS.get(src["source_type"], src["source_type"])
-                st.markdown(
-                    f'<div class="source-card">'
-                    f'<strong>{html.escape(src["location"])}</strong> — {html.escape(src["title"])} '
-                    f'&nbsp;•&nbsp; <span style="color:#4F46E5;font-weight:800;">Pertinence {pct} %</span> '
-                    f'&nbsp;•&nbsp; <span style="color:#059669;font-weight:700;">{html.escape(type_fr)}</span>'
-                    f'<div class="score-bar-bg"><div class="score-bar-fill" style="width:{pct}%;"></div></div>'
-                    f'<div style="color:#334155;font-size:0.93rem;">{html.escape(src["passage"])}</div>'
-                    f'</div>',
-                    unsafe_allow_html=True,
-                )
-
-        if result["limitations"]:
-            with st.container(border=True):
-                st.markdown("**⚠️ Limites et points d'attention**")
-                for lim in result["limitations"]:
-                    st.write(f"- {lim}")
-
-        col_dl, col_disc = st.columns([1, 3])
-        with col_dl:
-            st.download_button(
-                "⬇️ Exporter le rapport JSON",
-                data=json.dumps(result, indent=2, ensure_ascii=False),
-                file_name=f"rapport_{payload['clause_id']}.json",
-                mime="application/json",
-            )
-        with col_disc:
-            st.caption(f"⚖️ {result['disclaimer']}")
+        _render_analysis_result(clause_text, result)
+        st.download_button(
+            "⬇️ Exporter le rapport JSON",
+            data=json.dumps(result, indent=2, ensure_ascii=False),
+            file_name=f"rapport_{payload['clause_id']}.json",
+            mime="application/json",
+        )
 
 with tab_search:
     with st.container(border=True):
@@ -594,28 +718,6 @@ with tab_search:
                         f'</div>',
                         unsafe_allow_html=True,
                     )
-
-with tab_json:
-    with st.container(border=True):
-        st.markdown("#### 📥 Analyse par fichier JSON structuré")
-        uploaded = st.file_uploader("Charger un fichier .json", type=["json"])
-        default_json = json.dumps(
-            PRESETS["Contrat de bail — Résiliation immédiate sans préavis"],
-            indent=2,
-            ensure_ascii=False,
-        )
-        if uploaded is not None:
-            default_json = uploaded.read().decode("utf-8")
-
-        raw_json = st.text_area("Contenu JSON de la clause", value=default_json, height=230)
-        if st.button("Lancer l'analyse du JSON", type="primary"):
-            try:
-                data = json.loads(raw_json)
-                with st.spinner("Analyse en cours..."):
-                    out = analyser_clause(data)
-                st.json(out)
-            except Exception as exc:
-                st.error(f"Format JSON invalide : {exc}")
 
 with tab_eval:
     with st.container(border=True):
