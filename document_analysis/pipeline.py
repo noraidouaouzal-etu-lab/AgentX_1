@@ -3,9 +3,12 @@ from document_analysis.understanding.contract_analyzer import analyze_contract
 
 from risk_detection.detectors.risk_detector import detect_contract_risks
 from risk_detection.evaluation.risk_evaluator import evaluate_contract_risks
+from legal_rag.pipeline import analyser_clause
 
-
-def analyze_pdf_contract(pdf_path: str) -> dict:
+def analyze_pdf_contract(
+    pdf_path: str,
+    jurisdiction: str = "unknown"
+) -> dict:
     """
     Execute the complete contract analysis pipeline:
     PDF Extraction -> Contract Understanding ->
@@ -22,6 +25,7 @@ def analyze_pdf_contract(pdf_path: str) -> dict:
 
     # 2. Understand contract structure
     contract_analysis = analyze_contract(extraction_result)
+    contract_analysis["metadata"]["jurisdiction"] = jurisdiction.upper()
 
     contract_id = contract_analysis["metadata"]["contract_id"]
 
@@ -59,12 +63,42 @@ def analyze_pdf_contract(pdf_path: str) -> dict:
             "reason": risk.get("reason", "No risk evaluation available.")
         })
 
+        # 7. Legal RAG analysis
+    jurisdiction = contract_analysis["metadata"]["jurisdiction"]
+    language = contract_analysis["metadata"]["language"]
+
+    legal_assessments = []
+
+    for clause in analyzed_clauses:
+        if jurisdiction == "UNKNOWN":
+            legal_result = {
+                "status": "insufficient_sources",
+                "explanation": "Legal analysis skipped: contract jurisdiction is not specified.",
+                "retrieved_sources": [],
+                "suggested_revision": "",
+                "limitations": ["Please specify the contract jurisdiction (MA, FR, etc.)."]
+            }
+        else:
+            rag_input = {
+                **clause,
+                "language": language,
+                "jurisdiction": jurisdiction
+            }
+            legal_result = analyser_clause(rag_input)
+
+        clause["legal_analysis"] = legal_result
+        legal_assessments.append({
+            "clause_id": clause["clause_id"],
+            **legal_result
+        })
+
     contract_analysis["clauses"] = analyzed_clauses
 
     return {
         "extraction": extraction_result,
         "contract_analysis": contract_analysis,
-        "risk_assessment": evaluated_risks
+        "risk_assessment": evaluated_risks,
+        "legal_assessment": legal_assessments
     }
 
 
