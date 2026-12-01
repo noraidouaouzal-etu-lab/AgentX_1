@@ -190,7 +190,7 @@ def extract_clauses(pages: list) -> list:
                     first_body = ""
 
                 current_clause = {
-                    "clause_id": f"clause_{number}",
+                    "clause_id": f"clause_{len(clauses) + 1:03d}",
                     "title": f"{number}. {title}",
                     "clause_type": "general",
                     "text": "",
