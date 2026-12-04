@@ -1,9 +1,14 @@
-"""Agent de redaction juridique : explique la clause et propose une reformulation."""
+"""Agent de redaction juridique : explique la clause et verifie l'ancrage dans les sources."""
 from __future__ import annotations
+
+import re
 
 from legal_rag.llm import GeminiClient, LLMClient, LLMError
 from legal_rag.research_agent import ResearchResult
-from legal_rag.schemas import DISCLAIMER, ClauseAnalysis, ClauseInput
+from legal_rag.schemas import DISCLAIMER, ClauseAnalysis, ClauseInput, RetrievedSource
+
+ARTICLE_REF_PATTERN = re.compile(r"\bArticle\s+(\d+(?:-\d+)?)\b", re.IGNORECASE)
+PERCENT_PATTERN = re.compile(r"(\d+(?:[.,]\d+)?)\s*%")
 
 
 def build_drafting_prompt(clause: ClauseInput, research: ResearchResult) -> str:
@@ -20,10 +25,11 @@ def build_drafting_prompt(clause: ClauseInput, research: ResearchResult) -> str:
     return f"""Tu es un assistant juridique rigoureux.
 Analyse la clause contractuelle ci-dessous en t'appuyant UNIQUEMENT sur les sources fournies.
 Regles strictes :
-1. Cite explicitement les sources utilisees (titre et article/section).
-2. N'invente AUCUNE loi, AUCUN article et AUCUN fait absent des sources.
-3. Verifie le champ d'application de chaque source (ex: bail, vente immobiliere, cautionnement) : si un article ne s'applique qu'a un regime particulier, ne le presente pas comme une obligation generale et signale cette reserve dans "limitations".
-4. Reponds UNIQUEMENT avec un objet JSON valide (sans texte autour), contenant exactement ces 4 cles :
+1. Cite explicitement les sources utilisees (titre et numero d'article exact).
+2. N'invente AUCUNE loi, AUCUN article, AUCUN pourcentage, AUCUN delai et AUCUNE penalite absents des sources.
+3. Verifie le champ d'application de chaque source (ex: bail, vente immobiliere, cautionnement) : si un article ne s'applique pas directement au type de contrat, ne l'impose pas comme une regle obligatoire et signale-le dans "limitations".
+4. Si les sources ne justifient pas une modification chiffree (taux, delai), propose une formulation prudente et generale sans inventer de chiffres.
+5. Reponds UNIQUEMENT avec un objet JSON valide (sans texte autour), contenant exactement ces 4 cles :
    - "explanation": explication juridique claire fondee sur les sources
    - "suggested_revision": proposition de reformulation plus equilibree et securisee de la clause
    - "changes_explanation": explication des modifications proposees
@@ -41,6 +47,47 @@ CLAUSE A ANALYSER :
 SOURCES RETROUVEES :
 {sources_bloc}
 """
+
+
+def validate_grounding(
+    clause: ClauseInput,
+    sources: list[RetrievedSource],
+    explanation: str,
+    suggested_revision: str,
+) -> list[str]:
+    """Verifie de maniere deterministe que la reponse reste ancree dans les sources."""
+    warnings: list[str] = []
+    sources_text = " ".join(f"{s.location} {s.passage}" for s in sources)
+    allowed_articles = {m.lower() for m in ARTICLE_REF_PATTERN.findall(sources_text)}
+
+    cited_articles = {
+        m.lower()
+        for m in ARTICLE_REF_PATTERN.findall(f"{explanation} {suggested_revision}")
+    }
+    ungrounded_articles = sorted(cited_articles - allowed_articles)
+    if ungrounded_articles:
+        warnings.append(
+            "Avertissement de tracabilite : reference(s) non presente(s) dans les sources ("
+            + ", ".join(f"Article {a}" for a in ungrounded_articles)
+            + ")."
+        )
+
+    allowed_percents = {
+        p.replace(",", ".")
+        for p in PERCENT_PATTERN.findall(f"{clause.text} {sources_text}")
+    }
+    revision_percents = {
+        p.replace(",", ".") for p in PERCENT_PATTERN.findall(suggested_revision)
+    }
+    ungrounded_percents = sorted(revision_percents - allowed_percents)
+    if ungrounded_percents:
+        warnings.append(
+            "Avertissement de fiabilite : pourcentage(s) propose(s) sans justification directe dans les sources ("
+            + ", ".join(f"{p} %" for p in ungrounded_percents)
+            + ")."
+        )
+
+    return warnings
 
 
 def _merge_limitations(*lists: list[str]) -> list[str]:
@@ -98,8 +145,15 @@ class LegalDraftingAgent:
                 disclaimer=DISCLAIMER,
             )
 
+        explanation = str(payload.get("explanation", "")).strip()
+        suggested_revision = str(payload.get("suggested_revision", "")).strip()
+        changes_explanation = str(payload.get("changes_explanation", "")).strip()
         raw_lims = payload.get("limitations", [])
         llm_lims = [str(x) for x in raw_lims] if isinstance(raw_lims, list) else []
+
+        grounding_warnings = validate_grounding(
+            clause, research.sources, explanation, suggested_revision
+        )
 
         return ClauseAnalysis(
             contract_id=clause.contract_id,
@@ -107,9 +161,11 @@ class LegalDraftingAgent:
             query=research.query,
             status="ok",
             retrieved_sources=research.sources,
-            explanation=str(payload.get("explanation", "")).strip(),
-            suggested_revision=str(payload.get("suggested_revision", "")).strip(),
-            changes_explanation=str(payload.get("changes_explanation", "")).strip(),
-            limitations=_merge_limitations(research.limitations, llm_lims),
+            explanation=explanation,
+            suggested_revision=suggested_revision,
+            changes_explanation=changes_explanation,
+            limitations=_merge_limitations(
+                research.limitations, llm_lims, grounding_warnings
+            ),
             disclaimer=DISCLAIMER,
         )

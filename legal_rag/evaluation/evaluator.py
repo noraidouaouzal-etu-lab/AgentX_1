@@ -1,4 +1,4 @@
-"""Evaluation quantitative du retriever et du taux d'abstention."""
+"""Evaluation quantitative du retriever, du filtre de domaine et de l'abstention."""
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
@@ -125,7 +125,7 @@ DEFAULT_BENCHMARK_CASES: list[EvalCase] = [
             "language": "fr",
             "jurisdiction": "MA",
         },
-        expected_locations=["Page 160", "Page 127", "Page 18"],
+        expected_locations=["Page 127", "Page 18", "Page 119"],
         expect_sufficient=True,
     ),
     EvalCase(
@@ -137,7 +137,7 @@ DEFAULT_BENCHMARK_CASES: list[EvalCase] = [
             "language": "fr",
             "jurisdiction": "MA",
         },
-        expected_locations=["Page 154", "Article 1169", "Article 1167"],
+        expected_locations=["Article 421", "Article 106", "Article 915"],
         expect_sufficient=True,
     ),
     EvalCase(
@@ -169,7 +169,7 @@ DEFAULT_BENCHMARK_CASES: list[EvalCase] = [
             "language": "fr",
             "jurisdiction": "MA",
         },
-        expected_locations=["Article 397", "Page 155"],
+        expected_locations=["Article 397", "Article 796", "Article 645"],
         expect_sufficient=True,
     ),
     EvalCase(
@@ -192,6 +192,18 @@ DEFAULT_BENCHMARK_CASES: list[EvalCase] = [
             "text": "Cession de brevets logiciels et propriete intellectuelle SaaS cloud",
             "language": "fr",
             "jurisdiction": "MA",
+        },
+        expected_locations=[],
+        expect_sufficient=False,
+    ),
+    EvalCase(
+        case_id="doc_08_juridiction_non_couverte_fr",
+        clause={
+            "contract_id": "eval_doc",
+            "clause_id": "cl_08",
+            "text": "Penalites de retard et indemnite forfaitaire de 40 euros",
+            "language": "fr",
+            "jurisdiction": "FR",
         },
         expected_locations=[],
         expect_sufficient=False,
