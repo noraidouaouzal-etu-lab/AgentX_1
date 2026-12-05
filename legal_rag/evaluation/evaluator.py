@@ -1,4 +1,5 @@
-"""Evaluation quantitative du retriever et du taux d'abstention."""
+
+"""Evaluation quantitative du retriever, du filtre de domaine et de l'abstention."""
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
@@ -32,6 +33,7 @@ class EvalReport:
     total: int
     passed: int
     recall_at_k: float
+    precision_at_k: float
     abstention_accuracy: float
     overall_accuracy: float
     results: list[EvalCaseResult]
@@ -44,36 +46,51 @@ def evaluate_retrieval(
     cases: list[EvalCase],
     research_agent: LegalResearchAgent,
 ) -> EvalReport:
-    """Evalue le ResearchAgent sur une liste d'EvalCase sans appeler le LLM."""
+    """Evalue le ResearchAgent sans appeler le LLM."""
     if not cases:
         return EvalReport(
             total=0,
             passed=0,
             recall_at_k=0.0,
+            precision_at_k=0.0,
             abstention_accuracy=0.0,
             overall_accuracy=0.0,
             results=[],
         )
 
     results: list[EvalCaseResult] = []
-    pos_total = 0
-    pos_hits = 0
+    positive_recalls: list[float] = []
+    positive_precisions: list[float] = []
     neg_total = 0
     neg_hits = 0
 
     for case in cases:
         clause_input = ClauseInput.from_dict(case.clause)
         res = research_agent.research(clause_input)
+
         locations = [s.location for s in res.sources]
         top_score = max((s.score for s in res.sources), default=0.0)
-        found_sufficient = len(res.sources) > 0
+        found_sufficient = bool(res.sources)
 
         if case.expect_sufficient:
-            pos_total += 1
-            hit = any(exp in locations for exp in case.expected_locations)
-            if hit:
-                pos_hits += 1
-            passed = found_sufficient and hit
+            expected = set(case.expected_locations)
+            retrieved = set(locations)
+            relevant_retrieved = retrieved & expected
+
+            recall = (
+                len(relevant_retrieved) / len(expected)
+                if expected else 0.0
+            )
+            precision = (
+                len(relevant_retrieved) / len(retrieved)
+                if retrieved else 0.0
+            )
+
+            positive_recalls.append(recall)
+            positive_precisions.append(precision)
+
+            passed = found_sufficient and bool(relevant_retrieved)
+
         else:
             neg_total += 1
             passed = not found_sufficient
@@ -92,12 +109,22 @@ def evaluate_retrieval(
         )
 
     total = len(cases)
-    passed_count = sum(1 for r in results if r.passed)
+    passed_count = sum(1 for result in results if result.passed)
+
     return EvalReport(
         total=total,
         passed=passed_count,
-        recall_at_k=round(pos_hits / pos_total, 4) if pos_total else 1.0,
-        abstention_accuracy=round(neg_hits / neg_total, 4) if neg_total else 1.0,
+        recall_at_k=(
+            round(sum(positive_recalls) / len(positive_recalls), 4)
+            if positive_recalls else 1.0
+        ),
+        precision_at_k=(
+            round(sum(positive_precisions) / len(positive_precisions), 4)
+            if positive_precisions else 1.0
+        ),
+        abstention_accuracy=(
+            round(neg_hits / neg_total, 4) if neg_total else 1.0
+        ),
         overall_accuracy=round(passed_count / total, 4),
         results=results,
     )
@@ -125,7 +152,7 @@ DEFAULT_BENCHMARK_CASES: list[EvalCase] = [
             "language": "fr",
             "jurisdiction": "MA",
         },
-        expected_locations=["Page 160", "Page 127", "Page 18"],
+        expected_locations=["Article 232"],
         expect_sufficient=True,
     ),
     EvalCase(
@@ -137,7 +164,7 @@ DEFAULT_BENCHMARK_CASES: list[EvalCase] = [
             "language": "fr",
             "jurisdiction": "MA",
         },
-        expected_locations=["Page 154", "Article 1169", "Article 1167"],
+        expected_locations=["Article 421", "Article 106", "Article 915"],
         expect_sufficient=True,
     ),
     EvalCase(
@@ -149,7 +176,7 @@ DEFAULT_BENCHMARK_CASES: list[EvalCase] = [
             "language": "fr",
             "jurisdiction": "MA",
         },
-        expected_locations=["Page 63", "Page 3", "Page 55"],
+        expected_locations=["Article 464", "Article 465"],
         expect_sufficient=True,
     ),
     EvalCase(
@@ -169,7 +196,7 @@ DEFAULT_BENCHMARK_CASES: list[EvalCase] = [
             "language": "fr",
             "jurisdiction": "MA",
         },
-        expected_locations=["Article 397", "Page 155"],
+        expected_locations=["Article 397", "Article 796", "Article 645"],
         expect_sufficient=True,
     ),
     EvalCase(
@@ -192,6 +219,18 @@ DEFAULT_BENCHMARK_CASES: list[EvalCase] = [
             "text": "Cession de brevets logiciels et propriete intellectuelle SaaS cloud",
             "language": "fr",
             "jurisdiction": "MA",
+        },
+        expected_locations=[],
+        expect_sufficient=False,
+    ),
+    EvalCase(
+        case_id="doc_08_juridiction_non_couverte_fr",
+        clause={
+            "contract_id": "eval_doc",
+            "clause_id": "cl_08",
+            "text": "Penalites de retard et indemnite forfaitaire de 40 euros",
+            "language": "fr",
+            "jurisdiction": "FR",
         },
         expected_locations=[],
         expect_sufficient=False,

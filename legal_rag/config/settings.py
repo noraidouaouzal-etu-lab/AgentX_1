@@ -52,9 +52,10 @@ def get_settings(env: Mapping[str, str] | None = None) -> Settings:
         ) from exc
 
     if top_k < 1:
-        raise ConfigError("LEGAL_RAG_TOP_K doit etre superieur ou egal a 1.")
-    if not 0.0 <= min_score <= 1.0:
-        raise ConfigError("LEGAL_RAG_MIN_SCORE doit etre compris entre 0 et 1.")
+       raise ConfigError("LEGAL_RAG_TOP_K doit etre superieur ou egal a 1.")
+
+    if not 0 <= min_score <= 1:
+       raise ConfigError("LEGAL_RAG_MIN_SCORE doit etre compris entre 0 et 1.")
 
     return Settings(
         project_root=PROJECT_ROOT,

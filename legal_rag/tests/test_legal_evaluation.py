@@ -49,10 +49,11 @@ def test_evaluate_retrieval_calcule_metriques():
     assert report.recall_at_k == 1.0
     assert report.abstention_accuracy == 1.0
     assert report.overall_accuracy == 1.0
-
+    assert report.precision_at_k == 1.0
 
 def test_evaluate_retrieval_liste_vide():
     agent = LegalResearchAgent(retriever=FakeRetrieverByKeyword())
     report = evaluate_retrieval([], agent)
     assert report.total == 0
     assert report.overall_accuracy == 0.0
+    assert report.precision_at_k == 0.0

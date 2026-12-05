@@ -76,7 +76,7 @@ def test_drafting_sans_sources_n_appelle_pas_llm():
 def test_drafting_avec_sources_retourne_ok_et_fusionne_limites():
     llm = FakeLLM(
         payload={
-            "explanation": "Selon Article 5, un preavis de trois mois est requis.",
+            "explanation": "Selon Article 5, un preavis de 30 days est requis.",
             "suggested_revision": "Either party may terminate with 30 days written notice.",
             "changes_explanation": "Ajout d'un delai de preavis explicite.",
             "limitations": ["Verification locale recommandee."],
@@ -88,7 +88,7 @@ def test_drafting_avec_sources_retourne_ok_et_fusionne_limites():
         source_id="cuad_1",
         title="CUAD Sample",
         location="Article 5",
-        passage="Notice of termination must be given in advance.",
+        passage="Notice of termination must be given with 30 days written notice.",
         score=0.89,
         source_type="benchmark_dataset",
     )
