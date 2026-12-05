@@ -123,3 +123,86 @@ def test_ingest_directory_ignore_fichiers_non_supportes(tmp_path):
 def test_ingest_fichier_inexistant(tmp_path):
     with pytest.raises(FileNotFoundError):
         ingest_file(tmp_path / "absent.pdf")
+def test_article_premier_is_recognized():
+    texte = (
+        "Article Premier : Les obligations dérivent "
+        "des conventions et autres faits juridiques.\n"
+        "Article 2 : Les obligations sont régies par la loi."
+    )
+
+    chunks = chunk_legal_text(
+        texte,
+        source_id="doc_maroc",
+        title="Code des obligations et des contrats",
+        source_type="legal_text",
+        language="fr",
+        jurisdiction="MA",
+        page=1,
+    )
+
+    assert chunks[0].location == "Article Premier"
+    assert chunks[1].location == "Article 2"
+
+
+def test_articles_with_hyphenated_numbers_are_distinguished():
+    texte = (
+        "Article 618 : Disposition générale sur la vente.\n"
+        "Article 618-1 : Définition de la vente en état futur "
+        "d'achèvement.\n"
+        "Article 618-20 : Transfert de propriété."
+    )
+
+    chunks = chunk_legal_text(
+        texte,
+        source_id="doc_maroc",
+        title="Code des obligations et des contrats",
+        source_type="legal_text",
+        language="fr",
+        jurisdiction="MA",
+        page=83,
+    )
+
+    assert len(chunks) == 3
+    assert [chunk.location for chunk in chunks] == [
+        "Article 618",
+        "Article 618-1",
+        "Article 618-20",
+    ]
+
+
+def test_article_continuation_across_pdf_pages_keeps_article_number(tmp_path):
+    pdf_file = tmp_path / "article_continuation.pdf"
+
+    doc = pymupdf.open()
+
+    page1 = doc.new_page()
+    page1.insert_text(
+        (50, 70),
+        "Article 6 : L'obligation peut être attaquée par le tuteur.",
+    )
+
+    page2 = doc.new_page()
+    page2.insert_text(
+        (50, 70),
+        "Le mineur demeure obligé, toutefois, à concurrence du profit "
+        "qu'il a retiré de l'obligation.",
+    )
+
+    doc.save(pdf_file)
+    doc.close()
+
+    chunks = ingest_file(
+        pdf_file,
+        source_type="legal_text",
+        language="fr",
+        jurisdiction="MA",
+    )
+
+    continuation = [
+        chunk for chunk in chunks
+        if "Le mineur demeure obligé" in chunk.text
+    ]
+
+    assert len(continuation) == 1
+    assert continuation[0].location == "Article 6"
+    assert continuation[0].page == 2

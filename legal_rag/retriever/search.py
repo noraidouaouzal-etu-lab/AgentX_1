@@ -106,8 +106,10 @@ class LegalRetriever:
         sources: list[RetrievedSource] = []
         for doc, meta, dist in zip(docs, metas, dists):
             score = round(max(0.0, min(1.0, 1.0 - float(dist))), 4)
+
             if score < threshold:
                 continue
+
             sources.append(
                 RetrievedSource(
                     source_id=str(meta.get("source_id", "unknown")),

@@ -36,6 +36,20 @@ def test_top_k_zero_refuse():
 def test_min_score_hors_bornes():
     with pytest.raises(ConfigError):
         get_settings({"LEGAL_RAG_MIN_SCORE": "1.5"})
+def test_min_score_non_numerique():
+    with pytest.raises(ConfigError):
+        get_settings({"LEGAL_RAG_MIN_SCORE": "abc"})
+
+
+@pytest.mark.parametrize("score", ["0", "1"])
+def test_min_score_limites_valides(score):
+    s = get_settings({"LEGAL_RAG_MIN_SCORE": score})
+    assert s.min_score == float(score)
+
+
+def test_top_k_negatif_refuse():
+    with pytest.raises(ConfigError):
+        get_settings({"LEGAL_RAG_TOP_K": "-1"})
 
 
 def test_configuration_non_modifiable():

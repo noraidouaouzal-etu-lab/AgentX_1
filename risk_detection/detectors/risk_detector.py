@@ -1,5 +1,5 @@
-
 import re
+import unicodedata
 
 
 RISK_PATTERNS = {
@@ -8,48 +8,72 @@ RISK_PATTERNS = {
         r"\breasonable time\b",
         r"\bat its discretion\b",
         r"\bif necessary\b",
-        r"\bsi nécessaire\b",
-        r"\bdans un délai raisonnable\b",
-        r"\ble plus tôt possible\b",
+        r"\bsi necessaire\b",
+        r"\bdans un delai raisonnable\b",
+        r"\ble plus tot possible\b",
+        r"\bdans les meilleurs delais\b",
+        r"\bdans un delai convenable\b",
     ],
     "unilateral_termination": [
         r"\bone party may terminate\b",
         r"\bcompany may terminate\b",
         r"\bthe supplier may terminate\b",
-        r"\bune partie peut résilier\b",
-        r"\ble fournisseur peut résilier\b",
+        r"\bune partie peut resilier\b",
+        r"\ble fournisseur peut resilier\b",
+        r"\ble bailleur peut resilier\b",
+        r"\ble locataire peut resilier\b",
+        r"\b(?:le bailleur|le locataire|une partie)\s+peut\s+mettre fin\b",
+        r"\bpeut resilier le contrat\b",
+        r"\bpeut mettre fin au contrat\b",
     ],
     "unlimited_liability": [
         r"\bunlimited liability\b",
         r"\bwithout limitation of liability\b",
-        r"\bresponsabilité illimitée\b",
+        r"\bresponsabilite illimitee\b",
+        r"\bresponsabilite sans limite\b",
     ],
     "unbalanced_penalty": [
         r"\bexcessive penalties?\b",
         r"\bdisproportionate penalties?\b",
         r"\bunilateral penalties?\b",
-        r"\bpénalités? excessives?\b",
-        r"\bpénalités? disproportionnées?\b",
-        r"\bpénalités? abusives?\b",
-        r"\bpénalités? unilatérales?\b",
+        r"\bpenalites? excessives?\b",
+        r"\bpenalites? disproportionnees?\b",
+        r"\bpenalites? abusives?\b",
+        r"\bpenalites? unilaterales?\b",
         r"\bpenalty without limitation\b",
     ],
     "missing_termination_conditions": [
         r"\bterminate at any time\b",
-        r"\brésilier à tout moment\b",
+        r"\bresilier a tout moment\b",
+        r"\bmettre fin au contrat a tout moment\b",
     ],
 }
 
 
+def normalize_text(text: str) -> str:
+    """
+    Normalize text by removing accents and converting it to lowercase.
+    This helps matching French words despite encoding variations.
+    """
+    text = text.lower()
+    text = unicodedata.normalize("NFKD", text)
+
+    return "".join(
+        char
+        for char in text
+        if not unicodedata.combining(char)
+    )
+
+
 def detect_clause_risks(clause: dict) -> dict:
     """
-    Detect potential risk indicators in a contract clause.
-    This function identifies textual signals only.
-    It does not provide a legal conclusion.
+    Detect potential textual risk indicators in a contract clause.
+    This is preliminary screening, not a legal conclusion.
     """
     text = clause.get("text", "")
     title = clause.get("title", "")
-    content = f"{title} {text}".lower()
+
+    content = normalize_text(f"{title} {text}")
 
     detected_indicators = []
 

@@ -1,7 +1,5 @@
-
 import re
 import uuid
-from pathlib import Path
 
 from document_analysis.schemas.contract_schema import ContractAnalysis
 
@@ -20,8 +18,8 @@ def detect_language(text: str) -> str:
         return "fr"
     if en_score > fr_score:
         return "en"
-    return "unknown"
 
+    return "unknown"
 
 
 def extract_parties(text: str) -> list:
@@ -31,11 +29,11 @@ def extract_parties(text: str) -> list:
     patterns = [
         (
             r"Le Prestataire\s*\n(.*?)(?=\nLe Client\b)",
-            "provider"
+            "provider",
         ),
         (
             r"Le Client\s*\n(.*?)(?=\n\d+\.\s|$)",
-            "client"
+            "client",
         ),
     ]
 
@@ -54,7 +52,7 @@ def extract_parties(text: str) -> list:
 
             parties.append({
                 "name": name,
-                "role": role
+                "role": role,
             })
 
     if parties:
@@ -64,7 +62,7 @@ def extract_parties(text: str) -> list:
         r"between\s+(.+?)\s+and\s+(.+?)(?:,|\n|\.|$)"
     )
     french_pattern = (
-        r"entre\s+(.+?)\s+et\s+(.+?)(?:,|\n|\.|$)"
+        r"entre\s+(.+?)\s+et\s+(.+?)(?:\s+pour\b|,|\n|\.|$)"
     )
 
     for pattern in [english_pattern, french_pattern]:
@@ -72,8 +70,14 @@ def extract_parties(text: str) -> list:
 
         if match:
             parties = [
-                {"name": match.group(1).strip(), "role": "first_party"},
-                {"name": match.group(2).strip(), "role": "second_party"}
+                {
+                    "name": match.group(1).strip(),
+                    "role": "first_party",
+                },
+                {
+                    "name": match.group(2).strip(),
+                    "role": "second_party",
+                },
             ]
             break
 
@@ -82,13 +86,25 @@ def extract_parties(text: str) -> list:
 
 
 def extract_dates(pages: list) -> list:
-    """Extract dates while preserving page numbers."""
+    """Extract numeric, English, and French dates while preserving page numbers."""
     dates = []
+
+    french_months = (
+        r"janvier|février|fevrier|mars|avril|mai|juin|"
+        r"juillet|août|aout|septembre|octobre|novembre|"
+        r"décembre|decembre"
+    )
+
+    english_months = (
+        r"January|February|March|April|May|June|July|August|"
+        r"September|October|November|December"
+    )
+
     date_pattern = (
         r"\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b"
         r"|\b\d{4}-\d{2}-\d{2}\b"
-        r"|\b(?:January|February|March|April|May|June|July|August|"
-        r"September|October|November|December)\s+\d{1,2},?\s+\d{4}\b"
+        r"|\b\d{1,2}\s+(?:" + french_months + r")\s+\d{4}\b"
+        r"|\b(?:" + english_months + r")\s+\d{1,2},?\s+\d{4}\b"
     )
 
     for page in pages:
@@ -96,151 +112,242 @@ def extract_dates(pages: list) -> list:
             dates.append({
                 "date_type": "mentioned_date",
                 "value": match.group(0),
-                "page": page["page_number"]
+                "page": page["page_number"],
             })
 
     return dates
 
 
-
 def extract_amounts(pages: list) -> list:
-    """Extract monetary amounts and their context."""
+    """Extract monetary amounts, currencies, context, and page numbers."""
     amounts = []
 
     pattern = re.compile(
-        r"(?:USD|EUR|MAD|DH|DHS|\$|\u20ac)\s?\d[\d\s,.]*"
-        r"|\d[\d\s,.]*\s?(?:USD|EUR|MAD|DH|DHS)",
-        re.IGNORECASE
+        r"(?P<currency_before>USD|EUR|MAD|DHS|DH|\$|\u20ac)\s*"
+        r"(?P<amount_before>\d[\d\s,.]*)"
+        r"|"
+        r"(?P<amount_after>\d[\d\s,.]*)\s*"
+        r"(?P<currency_after>USD|EUR|MAD|DHS|DH)",
+        re.IGNORECASE,
     )
+
+    currency_map = {
+        "USD": "USD",
+        "EUR": "EUR",
+        "MAD": "MAD",
+        "DH": "MAD",
+        "DHS": "MAD",
+        "$": "USD",
+        "\u20ac": "EUR",
+    }
 
     for page in pages:
         page_text = page["text"]
 
         for match in pattern.finditer(page_text):
-            value = match.group(0).strip()
+            if match.group("currency_before"):
+                raw_currency = match.group("currency_before")
+                raw_amount = match.group("amount_before")
+            else:
+                raw_currency = match.group("currency_after")
+                raw_amount = match.group("amount_after")
+
+            currency = currency_map[raw_currency.upper() if raw_currency.isalpha() else raw_currency]
+
+            value = f"{raw_amount.strip()} {raw_currency.upper()}"
 
             amounts.append({
                 "amount": value,
-                "currency": None,
+                "currency": currency,
                 "context": page_text[
-                    max(0, match.start() - 60):match.end() + 60
+                    max(0, match.start() - 60):
+                    match.end() + 60
                 ],
-                "page": page["page_number"]
+                "page": page["page_number"],
             })
 
     return amounts
 
 
+
 def extract_obligations(text: str) -> list:
-    """Find sentences containing common obligation keywords."""
+    """Find sentences containing common French and English obligation keywords."""
     obligations = []
+
     keywords = [
-        "shall", "must", "is required to", "undertakes to",
-        "doit", "devra", "s'engage \u00e0", "est tenu de"
+        "shall",
+        "must",
+        "is required to",
+        "undertakes to",
+        "doit",
+        "devra",
+        "s'engage a",
+        "s'engage à",
+        "est tenu de",
+        "sont a la charge",
+        "sont à la charge",
+        "incombent au",
+        "incombent a",
+        "incombent à",
+        "réalise",
+        "fournit",
+        "valide",
+        "informe",
+        "désigne",
+        "transmet",
+        "respecte",
+        "assure",
+        "effectue",
+        "met en œuvre",
+        "livre",
+        "paie",
+        "payer",
     ]
 
-    sentences = re.split(r"(?<=[.!?])\s+|\n+", text)
+    sentences = re.split(r"(?<=[.!?])\s+", text.replace("\n", " "))
 
     for sentence in sentences:
         cleaned = sentence.strip()
-        if cleaned and any(k in cleaned.lower() for k in keywords):
+
+        if cleaned and any(
+            re.search(r"\b" + re.escape(keyword) + r"\b", cleaned.lower())
+            for keyword in keywords
+        ):
             obligations.append(cleaned)
 
     return obligations
 
 
-
 def extract_clauses(pages: list) -> list:
-    """Extract numbered clauses while preserving original numbering."""
+    """Extract numbered clauses and French legal articles across pages."""
     clauses = []
 
-    clause_pattern = re.compile(
+    numbered_clause_pattern = re.compile(
         r"^\s*(\d+(?:\.\d+)*)\.\s+(.+)$"
     )
 
-    for page in pages:
-        lines = page["text"].splitlines()
-        current_clause = None
+    article_pattern = re.compile(
+        r"^\s*Article\s+(Premier|\d+(?:[-.]\d+)*(?:[a-zA-Z])?)"
+        r"\s*[:.]?\s*(.*)$",
+        re.IGNORECASE,
+    )
 
-        for line in lines:
+    page_header_pattern = re.compile(
+        r"TEXTE FICTIF DE TEST\s*-\s*Page\s+\d+",
+        re.IGNORECASE,
+    )
+
+    current_clause = None
+
+    def finalize_clause(clause):
+        if clause is None:
+            return None
+
+        clause["text"] = " ".join(clause["_body"]).strip()
+        clause.pop("_body")
+        clauses.append(clause)
+
+        return None
+
+    for page in pages:
+        page_number = page["page_number"]
+
+        for line in page["text"].splitlines():
             cleaned = line.strip()
 
-            match = clause_pattern.match(cleaned)
+            if not cleaned:
+                continue
 
-            if match:
-                if current_clause:
-                    current_clause["text"] = " ".join(
-                        current_clause["_body"]
-                    ).strip()
-                    current_clause["page_end"] = page["page_number"]
-                    current_clause.pop("_body")
-                    clauses.append(current_clause)
+            if page_header_pattern.fullmatch(cleaned):
+                continue
 
-                number = match.group(1)
-                title_and_text = match.group(2)
+            article_match = article_pattern.match(cleaned)
+            numbered_match = numbered_clause_pattern.match(cleaned)
 
-                # Separate heading from its description at the first period.
-                parts = re.split(r"\.\s+", title_and_text, maxsplit=1)
+            if article_match or numbered_match:
+                current_clause = finalize_clause(current_clause)
 
-                if len(parts) == 2:
-                    title = parts[0].strip()
-                    first_body = parts[1].strip()
+                if article_match:
+                    article_number = article_match.group(1)
+                    article_body = article_match.group(2).strip()
+
+                    current_clause = {
+                        "clause_id": f"clause_{len(clauses) + 1:03d}",
+                        "title": f"Article {article_number}",
+                        "clause_type": "general",
+                        "text": "",
+                        "page": page_number,
+                        "page_end": page_number,
+                        "risk_level": "LOW",
+                        "reason": "No risk evaluation performed yet.",
+                        "risk_indicators": [],
+                        "_body": [article_body] if article_body else [],
+                    }
+
                 else:
-                    title = title_and_text.strip()
-                    first_body = ""
+                    number = numbered_match.group(1)
+                    title_and_text = numbered_match.group(2)
 
-                current_clause = {
-                    "clause_id": f"clause_{len(clauses) + 1:03d}",
-                    "title": f"{number}. {title}",
-                    "clause_type": "general",
-                    "text": "",
-                    "page": page["page_number"],
-                    "page_end": page["page_number"],
-                    "risk_level": "LOW",
-                    "reason": "No risk evaluation performed yet.",
-                    "risk_indicators": [],
-                    "_body": [first_body] if first_body else []
-                }
+                    parts = re.split(
+                        r"\.\s+",
+                        title_and_text,
+                        maxsplit=1,
+                    )
 
-            elif current_clause and cleaned:
+                    if len(parts) == 2:
+                        title = parts[0].strip()
+                        first_body = parts[1].strip()
+                    else:
+                        title = title_and_text.strip()
+                        first_body = ""
+
+                    current_clause = {
+                        "clause_id": f"clause_{len(clauses) + 1:03d}",
+                        "title": f"{number}. {title}",
+                        "clause_type": "general",
+                        "text": "",
+                        "page": page_number,
+                        "page_end": page_number,
+                        "risk_level": "LOW",
+                        "reason": "No risk evaluation performed yet.",
+                        "risk_indicators": [],
+                        "_body": [first_body] if first_body else [],
+                    }
+
+            elif current_clause:
                 current_clause["_body"].append(cleaned)
+                current_clause["page_end"] = page_number
 
-        if current_clause:
-            current_clause["text"] = " ".join(
-                current_clause["_body"]
-            ).strip()
-            current_clause["page_end"] = page["page_number"]
-            current_clause.pop("_body")
-            clauses.append(current_clause)
+    finalize_clause(current_clause)
 
     return clauses
 
 
-
-def analyze_contract(extraction_result: dict) -> ContractAnalysis:
+def analyze_contract(
+    extraction_result: dict,
+) -> ContractAnalysis:
     """
     Analyze extracted PDF text and return structured contract information.
     This is a basic rule-based analyzer, not a legal decision system.
     """
+
     pages = extraction_result["pages"]
     full_text = extraction_result["full_text"]
 
-    
     return {
         "metadata": {
             "contract_id": str(uuid.uuid4()),
             "filename": extraction_result["filename"],
             "language": detect_language(full_text),
             "jurisdiction": "unknown",
-            "total_pages": extraction_result["total_pages"]
+            "total_pages": extraction_result["total_pages"],
         },
         "parties": extract_parties(full_text),
         "dates": extract_dates(pages),
         "amounts": extract_amounts(pages),
         "obligations": extract_obligations(full_text),
-        "clauses": extract_clauses(pages)
+        "clauses": extract_clauses(pages),
     }
-
 
 
 if __name__ == "__main__":

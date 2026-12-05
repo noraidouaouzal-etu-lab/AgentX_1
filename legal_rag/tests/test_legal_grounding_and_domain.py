@@ -124,3 +124,89 @@ def test_drafting_detecte_article_invente_et_pourcentage_non_source():
     out = agent.draft(clause, research)
     assert any("Article 999" in lim for lim in out.limitations)
     assert any("15" in lim for lim in out.limitations)
+def test_drafting_detecte_delai_invente_non_present_dans_clause_ou_sources():
+    clause = ClauseInput.from_dict({
+        "contract_id": "c2",
+        "clause_id": "cl_2",
+        "title": "Resiliation",
+        "clause_type": "termination",
+        "text": "Chaque partie peut resilier le contrat.",
+        "language": "fr",
+        "jurisdiction": "MA",
+    })
+
+    source = RetrievedSource(
+        source_id="doc_maroc",
+        title="Code juridique",
+        location="Article 230",
+        passage="Les obligations contractuelles valablement formees tiennent lieu de loi.",
+        score=0.72,
+        source_type="legal_text",
+    )
+
+    research = ResearchResult(query="q", sources=[source], limitations=[])
+
+    llm = FakeLLMFixed({
+        "explanation": "La clause permet la resiliation.",
+        "suggested_revision": (
+            "Chaque partie peut resilier le contrat avec un preavis de 30 jours."
+        ),
+        "changes_explanation": "Ajout d'un preavis.",
+        "limitations": [],
+    })
+
+    agent = LegalDraftingAgent(llm_client=llm)
+    out = agent.draft(clause, research)
+
+    assert any(
+        "delai" in limitation.lower() or "jour" in limitation.lower()
+        for limitation in out.limitations
+    )
+
+def test_drafting_detecte_montant_financier_invente():
+    clause = ClauseInput.from_dict({
+        "contract_id": "c3",
+        "clause_id": "cl_3",
+        "title": "Penalite de retard",
+        "clause_type": "payment",
+        "text": "Une penalite peut etre appliquee en cas de retard.",
+        "language": "fr",
+        "jurisdiction": "MA",
+    })
+
+    source = RetrievedSource(
+        source_id="doc_maroc",
+        title="Code juridique",
+        location="Article 230",
+        passage=(
+            "Les obligations contractuelles valablement formees "
+            "tiennent lieu de loi."
+        ),
+        score=0.72,
+        source_type="legal_text",
+    )
+
+    research = ResearchResult(
+        query="q",
+        sources=[source],
+        limitations=[],
+    )
+
+    llm = FakeLLMFixed({
+        "explanation": "Une penalite peut etre envisagee.",
+        "suggested_revision": (
+            "Une penalite forfaitaire de 5000 MAD sera appliquee "
+            "en cas de retard."
+        ),
+        "changes_explanation": "Ajout d'une penalite chiffree.",
+        "limitations": [],
+    })
+
+    agent = LegalDraftingAgent(llm_client=llm)
+    out = agent.draft(clause, research)
+
+    assert any(
+        "5000" in limitation
+        or "montant" in limitation.lower()
+        for limitation in out.limitations
+    )

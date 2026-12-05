@@ -117,3 +117,86 @@ def test_analyze_contract():
     assert len(result["dates"]) == 1
     assert len(result["obligations"]) == 1
     assert isinstance(result["clauses"], list)
+def test_extract_french_article_clause():
+    pages = [{
+        "page_number": 1,
+        "text": (
+            "Article 5 : Le prestataire doit livrer le service "
+            "dans un délai de trente jours."
+        )
+    }]
+
+    result = extract_clauses(pages)
+
+    assert len(result) == 1
+    assert result[0]["title"] == "Article 5"
+    assert "livrer le service" in result[0]["text"]
+    assert result[0]["page"] == 1
+def test_extract_clause_continues_across_pages():
+    pages = [
+        {
+            "page_number": 1,
+            "text": (
+                "Article 5 : Le prestataire doit livrer "
+                "les documents nécessaires"
+            )
+        },
+        {
+            "page_number": 2,
+            "text": (
+                "dans un délai de trente jours. "
+                "Le client doit payer la prestation."
+            )
+        },
+        {
+            "page_number": 3,
+            "text": "Article 6 : Le contrat prend fin."
+        }
+    ]
+
+    result = extract_clauses(pages)
+
+    assert len(result) == 2
+    assert result[0]["title"] == "Article 5"
+    assert result[0]["page"] == 1
+    assert result[0]["page_end"] == 2
+    assert "documents nécessaires" in result[0]["text"]
+    assert "trente jours" in result[0]["text"]
+    assert "payer la prestation" in result[0]["text"]
+
+    assert result[1]["title"] == "Article 6"
+    assert result[1]["page"] == 3
+def test_extract_amounts_detects_currency():
+    pages = [{
+        "page_number": 1,
+        "text": (
+            "Prix: 5000 MAD. "
+            "Total: 200 EUR. "
+            "Fee: 100 USD."
+        )
+    }]
+
+    result = extract_amounts(pages)
+
+    assert len(result) == 3
+    assert result[0]["currency"] == "MAD"
+    assert result[1]["currency"] == "EUR"
+    assert result[2]["currency"] == "USD"
+
+def test_extract_french_dates():
+    pages = [{
+        "page_number": 2,
+        "text": (
+            "Le contrat est signé le 15 janvier 2026. "
+            "Il prend effet le 3 février 2025. "
+            "La fin est prévue le 12 décembre 2024."
+        )
+    }]
+
+    result = extract_dates(pages)
+
+    assert len(result) == 3
+    assert result[0]["value"] == "15 janvier 2026"
+    assert result[1]["value"] == "3 février 2025"
+    assert result[2]["value"] == "12 décembre 2024"
+    assert all(date["page"] == 2 for date in result)

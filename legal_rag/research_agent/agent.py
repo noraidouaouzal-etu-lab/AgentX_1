@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import unicodedata
 
 from legal_rag.research_agent.domain_filter import is_source_domain_compatible
 from legal_rag.retriever import LegalRetriever
@@ -17,23 +18,59 @@ class ResearchResult:
     limitations: list[str] = field(default_factory=list)
 
 
+def _normalize_query_text(text: str) -> str:
+    """Normalise le texte pour detecter les concepts juridiques."""
+    normalized = unicodedata.normalize("NFKD", text.lower())
+    return "".join(
+        char for char in normalized
+        if not unicodedata.combining(char)
+    )
+
+
 def build_search_query(clause: ClauseInput) -> str:
-    """Construit une requete semantique riche a partir de la clause."""
+    """Construit une requete semantique enrichie avec des synonymes juridiques."""
     parts: list[str] = []
+
     if clause.title.strip():
         parts.append(clause.title.strip())
+
     if clause.clause_type.strip():
         parts.append(clause.clause_type.strip())
+
     if clause.reason.strip():
         parts.append(clause.reason.strip())
-    if clause.risk_indicators:
-        parts.append(" ".join(ind.replace("_", " ") for ind in clause.risk_indicators))
-    parts.append(clause.text.strip()[:400])
-    return " | ".join(p for p in parts if p)
 
+    if clause.risk_indicators:
+        parts.append(
+            " ".join(ind.replace("_", " ") for ind in clause.risk_indicators)
+        )
+
+    original_text = clause.text.strip()
+    parts.append(original_text[:400])
+
+    # Expansion semantique des concepts juridiques francais.
+    normalized_text = _normalize_query_text(
+        " ".join(parts)
+    )
+
+    if any(term in normalized_text for term in (
+        "exoneration de responsabilite",
+        "exclusion de responsabilite",
+        "limitation de responsabilite",
+        "faute lourde",
+        "dol",
+    )):
+        parts.append(
+            "Clause d'exoneration ou d'exclusion de responsabilite. "
+            "Faute lourde et dol. "
+            "On ne peut stipuler d'avance qu'on ne sera pas tenu "
+            "de sa faute lourde ou de son dol."
+        )
+
+    return " | ".join(part for part in parts if part)
 
 class LegalResearchAgent:
-    """Recherche les sources juridiques compatibles avec la clause et sa juridiction."""
+    """Recherche les sources juridiques compatibles avec la clause."""
 
     def __init__(
         self,
@@ -49,12 +86,13 @@ class LegalResearchAgent:
         self.filter_by_domain = filter_by_domain
 
     def research(self, clause: ClauseInput) -> ResearchResult:
-        """Execute la recherche, filtre par juridiction et domaine, puis retourne les limites."""
         query = build_search_query(clause)
+
         language = clause.language if self.filter_by_language else None
         jurisdiction = (
             clause.jurisdiction
-            if self.filter_by_jurisdiction and clause.jurisdiction != "unknown"
+            if self.filter_by_jurisdiction
+            and clause.jurisdiction != "unknown"
             else None
         )
 
@@ -69,38 +107,50 @@ class LegalResearchAgent:
         )
 
         limitations: list[str] = []
-        compatible_sources: list[RetrievedSource] = []
         rejected_reasons: list[str] = []
 
         if self.filter_by_domain:
-            for src in raw_sources:
-                ok, reason = is_source_domain_compatible(clause, src)
-                if ok:
-                    compatible_sources.append(src)
+            sources = []
+            for source in raw_sources:
+                compatible, reason = is_source_domain_compatible(
+                    clause, source
+                )
+                if compatible:
+                    sources.append(source)
                 elif reason:
                     rejected_reasons.append(reason)
-            sources = compatible_sources[:target_k]
+            sources = sources[:target_k]
         else:
             sources = raw_sources[:target_k]
 
         if not sources:
             if raw_sources and rejected_reasons:
                 limitations.append(
-                    "Des articles ont ete trouves mais ecartes car leur regime juridique "
-                    "ne correspond pas au type de contrat analyse."
+                    "Des articles ont ete trouves mais ecartes car leur "
+                    "regime juridique ne correspond pas au type de contrat analyse."
                 )
                 limitations.extend(rejected_reasons[:2])
             elif jurisdiction:
                 limitations.append(
-                    f"Aucune source juridique pertinente n'a ete trouvee pour la juridiction '{jurisdiction}'."
+                    f"Aucune source juridique pertinente n'a ete trouvee "
+                    f"pour la juridiction '{jurisdiction}'."
                 )
             else:
                 limitations.append(
-                    "Aucune source juridique suffisamment pertinente n'a ete trouvee dans la base."
+                    "Aucune source juridique suffisamment pertinente "
+                    "n'a ete trouvee dans la base."
                 )
-        elif any(s.source_type == "benchmark_dataset" for s in sources):
+        elif any(
+            source.source_type == "benchmark_dataset"
+            for source in sources
+        ):
             limitations.append(
-                "Certaines sources proviennent d'un dataset de benchmark et non d'un texte juridique officiel."
+                "Certaines sources proviennent d'un dataset de benchmark "
+                "et non d'un texte juridique officiel."
             )
 
-        return ResearchResult(query=query, sources=sources, limitations=limitations)
+        return ResearchResult(
+            query=query,
+            sources=sources,
+            limitations=limitations,
+        )

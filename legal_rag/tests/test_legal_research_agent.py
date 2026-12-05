@@ -90,3 +90,21 @@ def test_research_filtre_juridiction_et_signale_absence():
     assert retriever.last_jurisdiction == "FR"
     assert res.sources == []
     assert any("FR" in lim for lim in res.limitations)
+def test_build_search_query_enrichit_exoneration_faute_lourde():
+    clause = ClauseInput.from_dict({
+        "contract_id": "contract_test",
+        "clause_id": "clause_test",
+        "text": (
+            "Exoneration totale de responsabilite "
+            "meme en cas de faute lourde ou dol."
+        ),
+        "language": "fr",
+        "jurisdiction": "MA",
+    })
+
+    query = build_search_query(clause)
+
+    assert "Exoneration totale" in query
+    assert "faute lourde" in query.lower()
+    assert "dol" in query.lower()
+    assert "On ne peut stipuler d'avance" in query
