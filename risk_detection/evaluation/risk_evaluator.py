@@ -1,24 +1,42 @@
 
+"""Deterministic risk scoring for contract clauses."""
+
+from typing import Any
+
+
 RISK_WEIGHTS = {
     "ambiguous_wording": 1,
     "unilateral_termination": 2,
     "unlimited_liability": 3,
+    "general_waiver": 2,
     "unbalanced_penalty": 2,
     "missing_termination_conditions": 2,
+    "unilateral_modification": 2,
+    "missing_deposit_return_deadline": 1,
+    "vague_charge_allocation": 1,
+    "ambiguous_renewal": 1,
+    "vague_termination_procedure": 1,
+    "incomplete_dispute_resolution": 1,
 }
 
 
-def evaluate_clause_risk(detected_clause: dict) -> dict:
-    """
-    Assign a preliminary risk level based on detected indicators.
-    This is a rule-based screening, not legal advice.
-    """
+def evaluate_clause_risk(detected_clause: dict[str, Any]) -> dict[str, Any]:
+    """Evaluate a detected clause while preserving its identity and indicators."""
+
+    if not isinstance(detected_clause, dict):
+        raise TypeError("detected_clause must be a dictionary")
+
     indicators = detected_clause.get("risk_indicators", [])
 
-    score = sum(
-        RISK_WEIGHTS.get(indicator, 0)
-        for indicator in indicators
-    )
+    if not isinstance(indicators, list):
+        indicators = []
+
+    # Keep only string indicators and avoid counting duplicates twice.
+    indicators = list(dict.fromkeys(
+        item for item in indicators if isinstance(item, str)
+    ))
+
+    score = sum(RISK_WEIGHTS.get(indicator, 0) for indicator in indicators)
 
     if score >= 3:
         risk_level = "HIGH"
@@ -31,24 +49,35 @@ def evaluate_clause_risk(detected_clause: dict) -> dict:
         reason = (
             "Potential risk indicators detected: "
             + ", ".join(indicators)
-            + f". Preliminary risk score: {score}."
         )
     else:
-        reason = (
-            "No predefined risk indicators detected. "
-            "This does not guarantee that the clause is safe."
-        )
+        reason = "No recognized risk indicators detected."
 
     return {
-        **detected_clause,
+        # Identity and context: needed by the contract-review workflow.
+        "contract_id": detected_clause.get("contract_id", "unknown"),
+        "clause_id": detected_clause.get("clause_id", "unknown"),
+        "page": detected_clause.get("page"),
+
+        # Detection information.
+        "risk_indicators": indicators,
+        "has_potential_risk": bool(indicators),
+
+        # Existing evaluation fields: kept for backward compatibility.
         "risk_level": risk_level,
         "risk_score": score,
         "reason": reason,
     }
 
 
-def evaluate_contract_risks(detected_clauses: list) -> list:
-    """Evaluate risk levels for all detected clauses."""
+def evaluate_contract_risks(
+    detected_clauses: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Evaluate all detected clauses independently."""
+
+    if not isinstance(detected_clauses, list):
+        raise TypeError("detected_clauses must be a list")
+
     return [
         evaluate_clause_risk(clause)
         for clause in detected_clauses

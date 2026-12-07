@@ -1,18 +1,52 @@
-from legal_rag.research_agent import LegalResearchAgent, build_search_query
+
+from legal_rag.research_agent import (
+    LegalResearchAgent,
+    RelevanceAssessment,
+    build_search_query,
+)
 from legal_rag.schemas import ClauseInput, RetrievedSource
 
 
 class FakeRetriever:
-    def __init__(self, sources: list[RetrievedSource]) -> None:
+    def __init__(self, sources):
         self._sources = sources
         self.last_query = None
+        self.calls = []
 
-    def retrieve(self, query: str, **kwargs) -> list[RetrievedSource]:
+    def retrieve(self, query, **kwargs):
         self.last_query = query
+        self.calls.append({
+            "query": query,
+            "jurisdiction": kwargs.get("jurisdiction"),
+        })
         return list(self._sources)
 
 
-def _sample_clause() -> ClauseInput:
+class FakeRelevanceEvaluator:
+    def __init__(self, decisions=None, failures=None):
+        self.decisions = decisions or {}
+        self.failures = set(failures or [])
+        self.calls = []
+
+    def evaluate(self, clause, source):
+        self.calls.append(source.source_id)
+
+        if source.source_id in self.failures:
+            raise RuntimeError("Simulated evaluator failure")
+
+        relevance = self.decisions.get(
+            source.source_id,
+            "directly_relevant",
+        )
+
+        return RelevanceAssessment(
+            relevance=relevance,
+            evidence=source.passage[:100],
+            reason=f"Fake assessment: {relevance}",
+        )
+
+
+def _sample_clause():
     return ClauseInput.from_dict({
         "contract_id": "contract_001",
         "clause_id": "clause_001",
@@ -27,69 +61,103 @@ def _sample_clause() -> ClauseInput:
     })
 
 
+def _source(
+    source_id="loi_1",
+    source_type="legal_text",
+):
+    return RetrievedSource(
+        source_id=source_id,
+        title="Code des obligations",
+        location="Article 4",
+        passage="La resiliation exige un preavis raisonnable.",
+        score=0.88,
+        source_type=source_type,
+    )
+
+
 def test_build_search_query_contient_champs_cles():
     query = build_search_query(_sample_clause())
+
     assert "Termination Clause" in query
     assert "termination" in query
     assert "unbalanced obligation" in query
 
 
 def test_research_avec_sources_legales():
-    source = RetrievedSource(
-        source_id="loi_1",
-        title="Code des obligations",
-        location="Article 4",
-        passage="La resiliation exige un preavis raisonnable.",
-        score=0.88,
-        source_type="legal_text",
+    source = _source()
+    evaluator = FakeRelevanceEvaluator()
+
+    agent = LegalResearchAgent(
+        retriever=FakeRetriever([source]),
+        relevance_evaluator=evaluator,
     )
-    agent = LegalResearchAgent(retriever=FakeRetriever([source]))
-    res = agent.research(_sample_clause())
-    assert len(res.sources) == 1
-    assert res.limitations == []
+
+    result = agent.research(_sample_clause())
+
+    assert result.sources == [source]
+    assert result.limitations == []
+    assert evaluator.calls == ["loi_1"]
 
 
 def test_research_signale_sources_benchmark():
-    source = RetrievedSource(
-        source_id="cuad_1",
-        title="CUAD Contract",
-        location="Clause 2",
-        passage="Sample termination clause.",
-        score=0.81,
-        source_type="benchmark_dataset",
+    source = _source("cuad_1", "benchmark_dataset")
+
+    agent = LegalResearchAgent(
+        retriever=FakeRetriever([source]),
+        relevance_evaluator=FakeRelevanceEvaluator(),
     )
-    agent = LegalResearchAgent(retriever=FakeRetriever([source]))
-    res = agent.research(_sample_clause())
-    assert len(res.sources) == 1
-    assert any("benchmark" in lim.lower() for lim in res.limitations)
+
+    result = agent.research(_sample_clause())
+
+    assert result.sources == [source]
+    assert any(
+        "benchmark" in limitation.lower()
+        for limitation in result.limitations
+    )
 
 
 def test_research_sans_sources_explique_limitation():
-    agent = LegalResearchAgent(retriever=FakeRetriever([]))
-    res = agent.research(_sample_clause())
-    assert res.sources == []
-    assert len(res.limitations) == 1
+    agent = LegalResearchAgent(
+        retriever=FakeRetriever([]),
+        relevance_evaluator=FakeRelevanceEvaluator(),
+    )
+
+    result = agent.research(_sample_clause())
+
+    assert result.sources == []
+    assert len(result.limitations) == 1
+
+
 def test_research_filtre_juridiction_et_signale_absence():
     class JurisdictionAwareRetriever:
-        def __init__(self) -> None:
+        def __init__(self):
             self.last_jurisdiction = None
 
-        def retrieve(self, query: str, **kwargs) -> list[RetrievedSource]:
+        def retrieve(self, query, **kwargs):
             self.last_jurisdiction = kwargs.get("jurisdiction")
             return []
 
     retriever = JurisdictionAwareRetriever()
-    agent = LegalResearchAgent(retriever=retriever)
+
+    agent = LegalResearchAgent(
+        retriever=retriever,
+        relevance_evaluator=FakeRelevanceEvaluator(),
+    )
+
     clause = ClauseInput.from_dict({
         "contract_id": "c1",
         "clause_id": "cl1",
         "text": "Clause soumise au droit francais.",
         "jurisdiction": "FR",
     })
-    res = agent.research(clause)
+
+    result = agent.research(clause)
+
     assert retriever.last_jurisdiction == "FR"
-    assert res.sources == []
-    assert any("FR" in lim for lim in res.limitations)
+    assert result.sources == []
+    assert any("FR" in limitation for limitation in result.limitations)
+
+
 def test_build_search_query_enrichit_exoneration_faute_lourde():
     clause = ClauseInput.from_dict({
         "contract_id": "contract_test",
@@ -108,3 +176,309 @@ def test_build_search_query_enrichit_exoneration_faute_lourde():
     assert "faute lourde" in query.lower()
     assert "dol" in query.lower()
     assert "On ne peut stipuler d'avance" in query
+
+
+def test_research_retry_recupere_sources_apres_premiere_tentative_vide():
+    source = _source("loi_retry")
+
+    class RetryRetriever:
+        top_k = 3
+
+        def __init__(self):
+            self.calls = []
+
+        def retrieve(self, query, **kwargs):
+            self.calls.append(query)
+            if len(self.calls) == 1:
+                return []
+            return [source]
+
+    retriever = RetryRetriever()
+
+    agent = LegalResearchAgent(
+        retriever=retriever,
+        relevance_evaluator=FakeRelevanceEvaluator(),
+        filter_by_domain=False,
+    )
+
+    result = agent.research(_sample_clause())
+
+    assert len(retriever.calls) == 2
+    assert result.sources == [source]
+    assert result.limitations == []
+    assert retriever.calls[0] != retriever.calls[1]
+
+
+def test_research_signale_benchmark_meme_avec_sources_legales():
+    legal_source = _source("loi_1")
+    benchmark_source = _source("benchmark_1", "benchmark_dataset")
+
+    agent = LegalResearchAgent(
+        retriever=FakeRetriever([legal_source, benchmark_source]),
+        relevance_evaluator=FakeRelevanceEvaluator(),
+    )
+
+    result = agent.research(_sample_clause())
+
+    assert result.sources == [legal_source, benchmark_source]
+    assert any(
+        "benchmark" in limitation.lower()
+        for limitation in result.limitations
+    )
+
+
+def test_rejette_source_contextual():
+    source = _source()
+    evaluator = FakeRelevanceEvaluator({
+        "loi_1": "contextual",
+    })
+
+    agent = LegalResearchAgent(
+        retriever=FakeRetriever([source]),
+        relevance_evaluator=evaluator,
+    )
+
+    result = agent.research(_sample_clause())
+
+    assert result.sources == []
+    assert any(
+        "contextual" in limitation
+        for limitation in result.limitations
+    )
+
+
+def test_rejette_source_irrelevant():
+    source = _source()
+    evaluator = FakeRelevanceEvaluator({
+        "loi_1": "irrelevant",
+    })
+
+    agent = LegalResearchAgent(
+        retriever=FakeRetriever([source]),
+        relevance_evaluator=evaluator,
+    )
+
+    result = agent.research(_sample_clause())
+
+    assert result.sources == []
+    assert any(
+        "irrelevant" in limitation
+        for limitation in result.limitations
+    )
+
+
+def test_rejette_source_si_evaluation_echoue():
+    source = _source()
+    evaluator = FakeRelevanceEvaluator(
+        failures={"loi_1"},
+    )
+
+    agent = LegalResearchAgent(
+        retriever=FakeRetriever([source]),
+        relevance_evaluator=evaluator,
+    )
+
+    result = agent.research(_sample_clause())
+
+    assert result.sources == []
+    assert any(
+        "evaluation failed" in limitation.lower()
+        for limitation in result.limitations
+    )
+
+
+def test_retry_apres_source_non_pertinente():
+    irrelevant_source = _source("irrelevant")
+    relevant_source = _source("relevant")
+
+    class RetryRetriever:
+        top_k = 3
+
+        def __init__(self):
+            self.calls = []
+
+        def retrieve(self, query, **kwargs):
+            self.calls.append(query)
+
+            if len(self.calls) == 1:
+                return [irrelevant_source]
+
+            return [relevant_source]
+
+    retriever = RetryRetriever()
+
+    evaluator = FakeRelevanceEvaluator({
+        "irrelevant": "irrelevant",
+        "relevant": "directly_relevant",
+    })
+
+    agent = LegalResearchAgent(
+        retriever=retriever,
+        relevance_evaluator=evaluator,
+        filter_by_domain=False,
+    )
+
+    result = agent.research(_sample_clause())
+
+    assert len(retriever.calls) == 2
+    assert result.sources == [relevant_source]
+    assert irrelevant_source not in result.sources
+
+
+def test_toutes_les_sources_rejetees_apres_retry():
+    source = _source()
+
+    class SameSourceRetryRetriever:
+        top_k = 3
+
+        def __init__(self):
+            self.calls = 0
+
+        def retrieve(self, query, **kwargs):
+            self.calls += 1
+            return [source]
+
+    retriever = SameSourceRetryRetriever()
+
+    evaluator = FakeRelevanceEvaluator({
+        "loi_1": "irrelevant",
+    })
+
+    agent = LegalResearchAgent(
+        retriever=retriever,
+        relevance_evaluator=evaluator,
+        filter_by_domain=False,
+    )
+
+    result = agent.research(_sample_clause())
+
+    assert retriever.calls == 2
+    assert result.sources == []
+    assert any(
+        "validation de pertinence" in limitation
+        for limitation in result.limitations
+    )
+
+def test_adaptive_retry_francais_resiliation_sans_preavis_et_juridiction_ma():
+    """Verify adaptive retry terms, jurisdiction and source deduplication."""
+
+    first_source = _source("source_rejetee")
+    new_source = _source("source_nouvelle")
+
+    clause = ClauseInput.from_dict({
+        "contract_id": "contract_ma",
+        "clause_id": "clause_resiliation",
+        "title": "Résiliation du contrat",
+        "clause_type": "termination",
+        "text": (
+            "Le prestataire peut résilier le présent contrat "
+            "à tout moment, sans préavis et sans indemnité, "
+            "à sa seule discrétion."
+        ),
+        "risk_level": "HIGH",
+        "reason": "Risque de résiliation unilatérale",
+        "risk_indicators": ["unilateral_termination"],
+        "language": "fr",
+        "jurisdiction": "MA",
+    })
+
+    class AdaptiveRetryRetriever:
+        top_k = 3
+
+        def __init__(self):
+            self.calls = []
+
+        def retrieve(self, query, **kwargs):
+            self.calls.append({
+                "query": query,
+                "jurisdiction": kwargs.get("jurisdiction"),
+            })
+
+            if len(self.calls) == 1:
+                return [first_source]
+
+            # Return the old source again to verify deduplication.
+            return [first_source, new_source]
+
+    retriever = AdaptiveRetryRetriever()
+
+    evaluator = FakeRelevanceEvaluator({
+        "source_rejetee": "irrelevant",
+        "source_nouvelle": "directly_relevant",
+    })
+
+    agent = LegalResearchAgent(
+        retriever=retriever,
+        relevance_evaluator=evaluator,
+        filter_by_domain=False,
+    )
+
+    result = agent.research(clause)
+
+    assert len(retriever.calls) == 2
+
+    first_call = retriever.calls[0]
+    second_call = retriever.calls[1]
+
+    assert first_call["query"] != second_call["query"]
+
+    # The Moroccan jurisdiction must be preserved in both attempts.
+    assert first_call["jurisdiction"] == "MA"
+    assert second_call["jurisdiction"] == "MA"
+
+    retry_query = second_call["query"].lower()
+
+    # French termination wording must activate adaptive terms.
+    assert "resiliation unilaterale" in retry_query
+    assert "preavis" in retry_query
+    assert "conditions de rupture du contrat" in retry_query
+
+    # The old source must not be evaluated twice.
+    assert evaluator.calls.count("source_rejetee") == 1
+    assert evaluator.calls.count("source_nouvelle") == 1
+
+    assert result.sources == [new_source]
+    assert result.limitations == []
+
+
+def test_adaptive_retry_s_abstient_si_aucune_source_n_est_pertinente():
+    """The agent must abstain when both retrieval attempts fail validation."""
+
+    source = _source("source_non_pertinente")
+
+    class RepeatedSourceRetriever:
+        top_k = 3
+
+        def __init__(self):
+            self.calls = []
+
+        def retrieve(self, query, **kwargs):
+            self.calls.append(query)
+            return [source]
+
+    retriever = RepeatedSourceRetriever()
+
+    evaluator = FakeRelevanceEvaluator({
+        "source_non_pertinente": "irrelevant",
+    })
+
+    agent = LegalResearchAgent(
+        retriever=retriever,
+        relevance_evaluator=evaluator,
+        filter_by_domain=False,
+    )
+
+    result = agent.research(_sample_clause())
+
+    assert len(retriever.calls) == 2
+    assert retriever.calls[0] != retriever.calls[1]
+
+    # Same source must not be evaluated twice.
+    assert evaluator.calls == ["source_non_pertinente"]
+
+    # No unsupported legal conclusion may be returned.
+    assert result.sources == []
+    assert any(
+        "doit s'abstenir" in limitation
+        for limitation in result.limitations
+    )

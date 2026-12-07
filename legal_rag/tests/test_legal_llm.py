@@ -71,3 +71,40 @@ def test_gemini_client_fallback_sur_erreur_modele():
     )
     assert client.generate("Test") == "OK fallback"
     assert fake.models.calls == ["modele-sature", "modele-secours"]
+def test_gemini_client_quota_error_arrete_fallback():
+    class QuotaModels:
+        def __init__(self):
+            self.calls = []
+
+        def generate_content(self, model: str, contents: str):
+            self.calls.append(model)
+            raise RuntimeError(
+                "429 RESOURCE_EXHAUSTED: Gemini API quota exceeded"
+            )
+
+    fake = SimpleNamespace(models=QuotaModels())
+
+    client = GeminiClient(
+        model="modele-sature",
+        client=fake,
+        fallback_models=("modele-secours", "modele-secondaire"),
+    )
+
+    with pytest.raises(LLMError):
+        client.generate("Test quota")
+
+    # Le fallback ne doit pas être appelé après une erreur de quota.
+    assert fake.models.calls == ["modele-sature"]
+
+
+def test_gemini_client_reponse_vide_leve_erreur():
+    fake = FakeGenaiClient("")
+
+    client = GeminiClient(
+        model="gemini-test",
+        client=fake,
+        fallback_models=(),
+    )
+
+    with pytest.raises(LLMError):
+        client.generate("Test réponse vide")

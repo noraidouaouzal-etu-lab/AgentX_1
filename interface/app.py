@@ -14,7 +14,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from document_analysis.pipeline import analyze_pdf_contract
-from legal_rag import analyser_clause
+from legal_rag.orchestrator import LegalOrchestrator
 from legal_rag.config import get_settings
 from legal_rag.evaluation import DEFAULT_BENCHMARK_CASES, evaluate_retrieval
 from legal_rag.indexer import ChromaIndexer
@@ -683,7 +683,11 @@ with tab_clause:
             "text": clause_text,
         }
         with st.spinner("Consultation de la base juridique et rédaction en cours..."):
-            result = analyser_clause(payload)
+            try:
+                result = LegalOrchestrator().analyze(payload)
+            except Exception as exc:
+                st.error(f"Erreur pendant l'orchestration juridique : {exc}")
+                st.stop()
 
         _render_analysis_result(clause_text, result)
         st.download_button(

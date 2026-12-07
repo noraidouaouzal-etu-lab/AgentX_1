@@ -1,3 +1,4 @@
+
 import json
 
 from legal_rag import LegalRAGPipeline, analyser_clause
@@ -5,7 +6,11 @@ from legal_rag.drafting_agent import LegalDraftingAgent
 from legal_rag.indexer import ChromaIndexer
 from legal_rag.ingestion import LegalChunk
 from legal_rag.llm import LLMError
-from legal_rag.research_agent import LegalResearchAgent, ResearchResult
+from legal_rag.research_agent import (
+    LegalResearchAgent,
+    ResearchResult,
+    RelevanceAssessment,
+)
 from legal_rag.retriever import LegalRetriever
 from legal_rag.schemas import ClauseInput, RetrievedSource
 
@@ -30,6 +35,7 @@ class FakeLLM:
 class FakeEmbedder:
     def encode(self, texts: list[str]) -> list[list[float]]:
         vectors = []
+
         for text in texts:
             t = text.lower()
             v = [
@@ -38,7 +44,17 @@ class FakeEmbedder:
             ]
             norm = sum(x * x for x in v) ** 0.5
             vectors.append([x / norm for x in v])
+
         return vectors
+
+
+class FakeRelevanceEvaluator:
+    def evaluate(self, clause, source):
+        return RelevanceAssessment(
+            relevance="directly_relevant",
+            evidence=source.passage,
+            reason="Source is relevant to the clause.",
+        )
 
 
 CLAUSE_NORA = {
@@ -61,12 +77,15 @@ def test_drafting_sans_sources_n_appelle_pas_llm():
     llm = FakeLLM()
     agent = LegalDraftingAgent(llm_client=llm)
     clause = ClauseInput.from_dict(CLAUSE_NORA)
+
     research = ResearchResult(
         query="Termination Clause",
         sources=[],
         limitations=["Aucune source pertinente."],
     )
+
     res = agent.draft(clause, research)
+
     assert not llm.called
     assert res.status == "insufficient_sources"
     assert res.retrieved_sources == []
@@ -82,8 +101,10 @@ def test_drafting_avec_sources_retourne_ok_et_fusionne_limites():
             "limitations": ["Verification locale recommandee."],
         }
     )
+
     agent = LegalDraftingAgent(llm_client=llm)
     clause = ClauseInput.from_dict(CLAUSE_NORA)
+
     source = RetrievedSource(
         source_id="cuad_1",
         title="CUAD Sample",
@@ -92,12 +113,15 @@ def test_drafting_avec_sources_retourne_ok_et_fusionne_limites():
         score=0.89,
         source_type="benchmark_dataset",
     )
+
     research = ResearchResult(
         query="Termination Clause",
         sources=[source],
         limitations=["Source issue d'un benchmark."],
     )
+
     res = agent.draft(clause, research)
+
     assert llm.called
     assert res.status == "ok"
     assert "Article 5" in res.explanation
@@ -108,6 +132,7 @@ def test_drafting_erreur_llm_gere_proprement():
     llm = FakeLLM(fail=True)
     agent = LegalDraftingAgent(llm_client=llm)
     clause = ClauseInput.from_dict(CLAUSE_NORA)
+
     source = RetrievedSource(
         source_id="loi_1",
         title="Code",
@@ -116,19 +141,26 @@ def test_drafting_erreur_llm_gere_proprement():
         score=0.85,
         source_type="legal_text",
     )
-    res = agent.draft(clause, ResearchResult(query="q", sources=[source], limitations=[]))
+
+    res = agent.draft(
+        clause,
+        ResearchResult(query="q", sources=[source], limitations=[]),
+    )
+
     assert res.status == "insufficient_sources"
     assert res.retrieved_sources == []
-    assert any("Timeout simule" in lim for lim in res.limitations)
+    assert any("Timeout simule" in limitation for limitation in res.limitations)
 
 
 def test_analyser_clause_bout_en_bout_avec_chromadb(tmp_path):
     embedder = FakeEmbedder()
+
     indexer = ChromaIndexer(
         chroma_dir=tmp_path / "chroma",
         collection_name="test_kb",
         embedder=embedder,
     )
+
     indexer.index_chunks([
         LegalChunk(
             chunk_id="c1",
@@ -142,19 +174,26 @@ def test_analyser_clause_bout_en_bout_avec_chromadb(tmp_path):
             page=3,
         )
     ])
+
     retriever = LegalRetriever(
         chroma_dir=tmp_path / "chroma",
         collection_name="test_kb",
         embedder=embedder,
         min_score=0.5,
     )
+
     pipeline = LegalRAGPipeline(
-        research_agent=LegalResearchAgent(retriever=retriever),
+        research_agent=LegalResearchAgent(
+            retriever=retriever,
+            relevance_evaluator=FakeRelevanceEvaluator(),
+        ),
         drafting_agent=LegalDraftingAgent(
             llm_client=FakeLLM(
                 payload={
                     "explanation": "Article 5 impose un preavis.",
-                    "suggested_revision": "Either party may terminate with 3 months notice.",
+                    "suggested_revision": (
+                        "Either party may terminate with 3 months notice."
+                    ),
                     "changes_explanation": "Ajout d'un preavis de 3 mois.",
                     "limitations": [],
                 }
@@ -164,6 +203,7 @@ def test_analyser_clause_bout_en_bout_avec_chromadb(tmp_path):
 
     output = analyser_clause(CLAUSE_NORA, pipeline=pipeline)
     json.dumps(output)
+
     assert output["contract_id"] == "contract_001"
     assert output["clause_id"] == "clause_001"
     assert output["status"] == "ok"
