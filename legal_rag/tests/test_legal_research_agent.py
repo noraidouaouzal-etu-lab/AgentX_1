@@ -1,4 +1,6 @@
+import pytest
 
+from legal_rag.llm import LLMQuotaExceededError
 from legal_rag.research_agent import (
     LegalResearchAgent,
     RelevanceAssessment,
@@ -482,3 +484,29 @@ def test_adaptive_retry_s_abstient_si_aucune_source_n_est_pertinente():
         "doit s'abstenir" in limitation
         for limitation in result.limitations
     )
+
+
+def test_quota_error_stops_research_without_adaptive_retry():
+    source = _source()
+    retriever = FakeRetriever([source])
+
+    class QuotaEvaluator:
+        def __init__(self):
+            self.calls = []
+
+        def evaluate(self, clause, source):
+            self.calls.append(source.source_id)
+            raise LLMQuotaExceededError("Gemini quota exceeded")
+
+    evaluator = QuotaEvaluator()
+
+    agent = LegalResearchAgent(
+        retriever=retriever,
+        relevance_evaluator=evaluator,
+    )
+
+    with pytest.raises(LLMQuotaExceededError):
+        agent.research(_sample_clause())
+
+    assert len(retriever.calls) == 1
+    assert evaluator.calls == ["loi_1"]

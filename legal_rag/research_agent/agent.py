@@ -15,7 +15,7 @@ from legal_rag.research_agent.relevance_evaluator import (
 )
 from legal_rag.retriever import LegalRetriever
 from legal_rag.schemas import ClauseInput, RetrievedSource
-
+from legal_rag.llm import LLMQuotaExceededError
 
 @dataclass(frozen=True)
 class ResearchResult:
@@ -336,6 +336,10 @@ class LegalResearchAgent:
                     source,
                 )
 
+            except LLMQuotaExceededError:
+                # Do not classify quota exhaustion as source rejection.
+                raise
+
             except Exception as exc:
                 rejected.append(
                     f"Source '{source.source_id}' rejected: "
@@ -346,7 +350,6 @@ class LegalResearchAgent:
 
             if assessment.is_acceptable:
                 accepted.append(source)
-
             else:
                 rejected.append(
                     f"Source '{source.source_id}' rejected as "

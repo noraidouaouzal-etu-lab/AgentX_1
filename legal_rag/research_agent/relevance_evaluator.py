@@ -5,7 +5,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from legal_rag.llm import GeminiClient, LLMClient, LLMError
+from legal_rag.llm import (
+    GeminiClient,
+    LLMClient,
+    LLMError,
+    LLMQuotaExceededError,
+)
 from legal_rag.schemas import ClauseInput, RetrievedSource
 
 
@@ -192,37 +197,9 @@ Do not include text outside the JSON object.
 
         try:
             payload: dict[str, Any] = self.llm_client.generate_json(prompt)
+        except LLMQuotaExceededError:
+            raise
         except Exception as exc:
             raise LLMError(
                 f"Source relevance evaluation failed: {type(exc).__name__}"
             ) from exc
-
-        if not isinstance(payload, dict):
-            raise LLMError(
-                "Invalid relevance assessment: expected a JSON object."
-            )
-
-        relevance = payload.get("relevance")
-        evidence = payload.get("evidence")
-        reason = payload.get("reason")
-
-        if relevance not in RELEVANCE_LEVELS:
-            raise LLMError(
-                "Invalid relevance classification returned by LLM."
-            )
-
-        if not isinstance(evidence, str) or not evidence.strip():
-            raise LLMError(
-                "Relevance assessment has no valid evidence."
-            )
-
-        if not isinstance(reason, str) or not reason.strip():
-            raise LLMError(
-                "Relevance assessment has no valid reason."
-            )
-
-        return RelevanceAssessment(
-            relevance=relevance,
-            evidence=evidence.strip(),
-            reason=reason.strip(),
-        )

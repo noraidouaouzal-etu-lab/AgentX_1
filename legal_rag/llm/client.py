@@ -27,6 +27,8 @@ DEFAULT_FALLBACK_MODELS = (
 class LLMError(RuntimeError):
     """Erreur lors de l'appel ou du parsing de la reponse LLM."""
 
+class LLMQuotaExceededError(LLMError):
+    """Erreur specifique lorsque le quota du fournisseur LLM est depasse."""
 
 class LLMClient(Protocol):
     """Interface minimale que tout fournisseur LLM doit respecter."""
@@ -220,7 +222,7 @@ class GeminiClient:
                         "Gemini quota exceeded. Fallback stopped."
                     )
 
-                    raise LLMError(
+                    raise LLMQuotaExceededError(
                         "GEMINI_QUOTA_EXCEEDED: quota Gemini depassee. "
                         "Aucun modele de fallback ne sera tente. "
                         "Attends le renouvellement de la quota ou utilise "
