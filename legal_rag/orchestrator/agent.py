@@ -1,7 +1,6 @@
-
 """Agentic orchestrator for legal clause analysis."""
 from __future__ import annotations
-
+from legal_rag.llm import LLMQuotaExceededError
 from legal_rag.research_agent import LegalResearchAgent
 from legal_rag.drafting_agent import LegalDraftingAgent
 from legal_rag.schemas import ClauseInput, DISCLAIMER
@@ -123,6 +122,11 @@ class LegalOrchestrator:
                     })
                     break
 
+                except LLMQuotaExceededError:
+                    # Quota exhaustion is not a recoverable research failure.
+                    # Propagate it to the contract-level orchestrator.
+                    raise
+
                 except Exception as exc:
                     trace.append({
                         "step": "legal_research",
@@ -184,6 +188,10 @@ class LegalOrchestrator:
                             ),
                         })
                         break
+
+                    except LLMQuotaExceededError:
+                        # Do not retry drafting when the provider quota is exhausted.
+                        raise
 
                     except Exception as exc:
                         trace.append({

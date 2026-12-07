@@ -1,4 +1,6 @@
-﻿
+﻿import pytest
+
+from legal_rag.llm import LLMQuotaExceededError
 from legal_rag.orchestrator import LegalOrchestrator
 from legal_rag.research_agent import ResearchResult
 
@@ -334,3 +336,51 @@ def test_orchestrator_retries_drafting_and_recovers():
         step.get("step") == "drafting_retry"
         for step in result["orchestration"]["decision_trace"]
     )
+
+
+def test_research_quota_error_is_propagated_without_retry():
+    class QuotaFailingResearchAgent:
+        def __init__(self):
+            self.calls = 0
+
+        def research(self, clause):
+            self.calls += 1
+            raise LLMQuotaExceededError("Gemini quota exceeded")
+
+    research = QuotaFailingResearchAgent()
+    drafting = FakeDraftingAgent()
+
+    orchestrator = LegalOrchestrator(
+        research_agent=research,
+        drafting_agent=drafting,
+    )
+
+    with pytest.raises(LLMQuotaExceededError):
+        orchestrator.analyze(CLAUSE)
+
+    assert research.calls == 1
+    assert drafting.called is False
+
+
+def test_drafting_quota_error_is_propagated_without_retry():
+    class QuotaFailingDraftingAgent:
+        def __init__(self):
+            self.calls = 0
+
+        def draft(self, clause, research):
+            self.calls += 1
+            raise LLMQuotaExceededError("Gemini quota exceeded")
+
+    research = FakeResearchAgent()
+    drafting = QuotaFailingDraftingAgent()
+
+    orchestrator = LegalOrchestrator(
+        research_agent=research,
+        drafting_agent=drafting,
+    )
+
+    with pytest.raises(LLMQuotaExceededError):
+        orchestrator.analyze(CLAUSE)
+
+    assert research.called is True
+    assert drafting.calls == 1

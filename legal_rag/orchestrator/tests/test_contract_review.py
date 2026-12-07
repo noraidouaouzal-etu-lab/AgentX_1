@@ -186,9 +186,47 @@ def test_insufficient_legal_sources_require_human_review(monkeypatch):
         jurisdiction="MA",
     )
 
-    assert result["coverage"]["legal"]["complete"] is True
-    assert result["coverage"]["complete"] is True
-    assert result["status"] == "completed_with_warnings"
+    assert result["coverage"]["risk"]["complete"] is True
+    assert result["coverage"]["legal"]["complete"] is False
+    assert result["coverage"]["complete"] is False
+    assert result["status"] == "incomplete"
+    assert result["human_review_required"] is True
+
+def test_quota_error_stops_remaining_legal_api_calls(monkeypatch):
+    from legal_rag.llm import LLMQuotaExceededError
+
+    calls = {"count": 0}
+
+    class QuotaFailingLegalOrchestrator:
+        def analyze(self, clause):
+            calls["count"] += 1
+            raise LLMQuotaExceededError("Gemini daily quota exceeded")
+
+    setup_review(monkeypatch)
+
+    monkeypatch.setattr(
+        review_module,
+        "LegalOrchestrator",
+        QuotaFailingLegalOrchestrator,
+    )
+
+    result = review_module.review_contract(
+        "contract.pdf",
+        jurisdiction="MA",
+    )
+
+    assert calls["count"] == 1
+
+    assert result["coverage"]["risk"]["complete"] is True
+    assert result["coverage"]["legal"]["complete"] is False
+    assert result["coverage"]["complete"] is False
+
+    assert all(
+        clause["legal_analysis"]["status"] == "error"
+        for clause in result["contract_analysis"]["clauses"]
+    )
+
+    assert result["status"] == "incomplete"
     assert result["human_review_required"] is True
 
 

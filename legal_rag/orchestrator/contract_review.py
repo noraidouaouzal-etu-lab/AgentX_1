@@ -13,7 +13,7 @@ from risk_detection.detectors.risk_detector import detect_contract_risks
 from risk_detection.evaluation.risk_evaluator import evaluate_contract_risks
 
 from legal_rag.orchestrator.agent import LegalOrchestrator
-
+from legal_rag.llm import LLMQuotaExceededError
 
 logger = logging.getLogger(__name__)
 
@@ -284,6 +284,7 @@ def review_contract(
     reviewed_clauses = []
     legal_assessments = []
     legal_errors = []
+    quota_exceeded = False
 
     try:
         legal_agent = LegalOrchestrator()
@@ -321,37 +322,65 @@ def review_contract(
             "jurisdiction": jurisdiction,
         }
 
-        try:
-            if legal_agent is None:
-                raise RuntimeError("LegalOrchestrator is unavailable.")
-
-            legal_result = legal_agent.analyze(rag_input)
-
-            if not isinstance(legal_result, dict):
-                raise TypeError("Legal agent returned an invalid result.")
-
-            status = legal_result.get("status")
-
-            if status not in VALID_LEGAL_STATUSES:
-                raise ValueError(
-                    f"Invalid legal analysis status: {status!r}"
-                )
-
-        except Exception as exc:
-            logger.exception(
-                "Legal analysis failed | clause_id=%s",
-                clause_id,
-            )
-
+        if quota_exceeded:
             legal_result = {
                 "status": "error",
                 "limitations": [
-                    f"{type(exc).__name__}: {str(exc)[:300]}"
+                    "Legal analysis skipped because the Gemini API quota "
+                    "was exceeded during a previous clause."
                 ],
             }
 
-        # The clause ID is assigned by this workflow, not trusted
-        # from the agent's generated response.
+        else:
+            try:
+                if legal_agent is None:
+                    raise RuntimeError(
+                        "LegalOrchestrator is unavailable."
+                    )
+
+                legal_result = legal_agent.analyze(rag_input)
+
+                if not isinstance(legal_result, dict):
+                    raise TypeError(
+                        "Legal agent returned an invalid result."
+                    )
+
+                status = legal_result.get("status")
+
+                if status not in VALID_LEGAL_STATUSES:
+                    raise ValueError(
+                        f"Invalid legal analysis status: {status!r}"
+                    )
+
+            except LLMQuotaExceededError as exc:
+                quota_exceeded = True
+
+                logger.error(
+                    "Gemini quota exceeded. Stopping further legal "
+                    "API calls | clause_id=%s",
+                    clause_id,
+                )
+
+                legal_result = {
+                    "status": "error",
+                    "limitations": [
+                        f"Gemini quota exceeded: {str(exc)[:300]}"
+                    ],
+                }
+
+            except Exception as exc:
+                logger.exception(
+                    "Legal analysis failed | clause_id=%s",
+                    clause_id,
+                )
+
+                legal_result = {
+                    "status": "error",
+                    "limitations": [
+                        f"{type(exc).__name__}: {str(exc)[:300]}"
+                    ],
+                }
+
         reviewed_clause["legal_analysis"] = legal_result
         reviewed_clauses.append(reviewed_clause)
 
@@ -387,8 +416,18 @@ def review_contract(
     )
 
     legal_coverage["errors"] = legal_errors
+    all_legal_analyses_successful = (
+        len(legal_assessments) == len(clause_ids)
+        and all(
+            item.get("status") == "ok"
+            for item in legal_assessments
+        )
+    )
+
     legal_coverage["complete"] = (
-        legal_coverage["complete"] and not legal_errors
+        legal_coverage["complete"]
+        and not legal_errors
+        and all_legal_analyses_successful
     )
 
     coverage_complete = (
