@@ -1,4 +1,4 @@
-﻿
+
 """Bounded observe-decide-act loop for the AgentX Legal autonomous agent."""
 from __future__ import annotations
 
@@ -212,6 +212,7 @@ class AgentLoop:
         ) -> dict:
             final_status = status
             verification_findings: list[dict[str, Any]] = []
+            verifier_requires_review = False
 
             # Verify full contract-review artifacts independently
             # from the LLM planner's final decision.
@@ -219,19 +220,23 @@ class AgentLoop:
                 verification = verify_contract_review(artifact)
 
                 if not verification.get("is_contract_review"):
-                    continue
+                   continue
 
                 findings = verification.get("findings", [])
 
-                if findings:
-                    verification_findings.append({
-                        "artifact_ref": artifact_id,
-                        "findings": findings,
-                    })
+                verifier_requires_review = (
+                    verifier_requires_review
+                    or verification.get("human_review_required") is True
+                    or bool(findings)
+                )
 
-            verifier_requires_review = bool(
-                verification_findings
-            )
+                if findings:
+                   verification_findings.append(
+                       {
+                          "artifact_ref": artifact_id,
+                          "findings": findings,
+                        }
+                    )
 
             observations_require_review = (
                 self._requires_human_review(observations)
@@ -278,6 +283,46 @@ class AgentLoop:
                     "decision": "planner_error",
                     "reason": f"{type(exc).__name__}: {str(exc)[:1000]}",
                 })
+
+                # Preserve an already executed contract review when the
+                # planner fails afterwards (for example, Gemini quota).
+                review_artifacts = [
+                    artifact
+                    for artifact in artifacts.values()
+                    if verify_contract_review(
+                        artifact
+                    ).get("is_contract_review")
+                ]
+
+                if review_artifacts:
+                    review = review_artifacts[-1]
+                    coverage = review.get("coverage", {})
+                    review_status = review.get("status")
+
+                    review_is_incomplete = (
+                        review_status in {"incomplete", "error"}
+                        or (
+                            isinstance(coverage, dict)
+                            and coverage.get("complete") is False
+                        )
+                    )
+
+                    fallback_status = (
+                        "incomplete"
+                        if review_is_incomplete
+                        else "completed_with_warnings"
+                    )
+
+                    return build_result(
+                        status=fallback_status,
+                        answer=(
+                            "The contract review tool produced a structured "
+                            "result, but the planner stopped afterwards. "
+                            "The available review artifact is preserved. "
+                            "Human review is required."
+                        ),
+                        iteration=iteration,
+                    )
 
                 return build_result(
                     status="agent_error",
@@ -426,6 +471,48 @@ class AgentLoop:
                     "tool_status": observation["status"],
                     "artifact_ref": observation.get("artifact_ref", ""),
                 })
+
+                # Stop after a validated full contract review.
+                # Do not let the planner repeat unnecessary follow-up calls.
+                if tool_name == "contract_review" and observation.get("artifact_ref"):
+                    review = artifacts.get(observation["artifact_ref"])
+                    verification = verify_contract_review(review)
+
+                    if verification.get("is_contract_review"):
+                        coverage = (
+                            review.get("coverage", {})
+                            if isinstance(review, dict)
+                            else {}
+                        )
+                        review_status = (
+                            review.get("status")
+                            if isinstance(review, dict)
+                            else None
+                        )
+
+                        review_is_incomplete = (
+                            review_status in {"incomplete", "error"}
+                            or (
+                                isinstance(coverage, dict)
+                                and coverage.get("complete") is False
+                            )
+                        )
+
+                        return build_result(
+                            status=(
+                                "incomplete"
+                                if review_is_incomplete
+                                else "completed"
+                            ),
+                            answer=(
+                                "The contract review tool produced a "
+                                "validated structured review. "
+                                "Its coverage and verification findings "
+                                "are preserved. Human review is required "
+                                "where indicated."
+                            ),
+                            iteration=iteration,
+                        )
 
         return build_result(
             status="max_iterations_reached",

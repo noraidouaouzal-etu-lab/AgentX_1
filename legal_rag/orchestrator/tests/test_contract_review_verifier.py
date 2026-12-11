@@ -30,6 +30,12 @@ def make_valid_review():
             {"clause_id": "C2", "status": "ok"},
         ],
         "human_review_required": False,
+        "contract_analysis": {
+            "clauses": [
+                {"clause_id": "C1"},
+                {"clause_id": "C2"},
+            ],
+        },
     }
 
 
@@ -105,5 +111,69 @@ def test_verifier_detects_false_clean_completion():
     assert result["human_review_required"] is True
     assert any(
         "despite verification findings" in finding
+        for finding in result["findings"]
+    )
+
+def test_verifier_requires_human_review_for_grounding_warnings():
+    review = make_valid_review()
+
+    review["legal_assessment"][0]["limitations"] = [
+    "Avertissement de fiabilite : montant financier "
+    "non justifie directement par le contrat ou les sources (5000 MAD)."
+]
+
+    result = verify_contract_review(review)
+
+    assert result["valid"] is False
+    assert result["human_review_required"] is True
+    assert any(
+        "grounding" in finding.lower()
+        or "limitation" in finding.lower()
+        for finding in result["findings"]
+    )
+
+
+def test_verifier_detects_missing_risk_clause_id():
+    review = make_valid_review()
+    review["risk_assessment"] = [
+        {"clause_id": "C1", "risk_level": "LOW"},
+    ]
+
+    result = verify_contract_review(review)
+
+    assert result["valid"] is False
+    assert result["human_review_required"] is True
+    assert any(
+        "missing clause IDs" in finding
+        and "C2" in finding
+        for finding in result["findings"]
+    )
+
+
+def test_verifier_detects_unexpected_legal_clause_id():
+    review = make_valid_review()
+    review["legal_assessment"][1]["clause_id"] = "C3"
+
+    result = verify_contract_review(review)
+
+    assert result["valid"] is False
+    assert result["human_review_required"] is True
+    assert any(
+        "unexpected clause IDs" in finding
+        and "C3" in finding
+        for finding in result["findings"]
+    )
+
+
+def test_verifier_detects_duplicate_risk_clause_id():
+    review = make_valid_review()
+    review["risk_assessment"][1]["clause_id"] = "C1"
+
+    result = verify_contract_review(review)
+
+    assert result["valid"] is False
+    assert result["human_review_required"] is True
+    assert any(
+        "duplicate clause_id" in finding
         for finding in result["findings"]
     )

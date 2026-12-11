@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-from legal_rag.llm import GeminiClient, LLMClient, LLMError
+from legal_rag.llm import get_llm_client, LLMClient, LLMError
 from legal_rag.research_agent import ResearchResult
 from legal_rag.schemas import DISCLAIMER, ClauseAnalysis, ClauseInput, RetrievedSource
 
@@ -254,7 +254,9 @@ class LegalDraftingAgent:
         self,
         llm_client: LLMClient | None = None,
     ) -> None:
-        self.llm_client = llm_client or GeminiClient()
+        self.llm_client = (
+    llm_client if llm_client is not None else get_llm_client()
+)
 
     def draft(
         self,

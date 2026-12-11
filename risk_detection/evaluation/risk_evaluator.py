@@ -8,13 +8,13 @@ RISK_WEIGHTS = {
     "ambiguous_wording": 1,
     "unilateral_termination": 2,
     "unlimited_liability": 3,
-    "general_waiver": 2,
+    "general_waiver_of_claims": 2,
     "unbalanced_penalty": 2,
     "missing_termination_conditions": 2,
     "unilateral_modification": 2,
     "missing_deposit_return_deadline": 1,
     "vague_charge_allocation": 1,
-    "ambiguous_renewal": 1,
+    "ambiguous_renewal_terms": 1,
     "vague_termination_procedure": 1,
     "incomplete_dispute_resolution": 1,
 }
@@ -54,10 +54,13 @@ def evaluate_clause_risk(detected_clause: dict[str, Any]) -> dict[str, Any]:
         reason = "No recognized risk indicators detected."
 
     return {
-        # Identity and context: needed by the contract-review workflow.
+        # Identity and context.
         "contract_id": detected_clause.get("contract_id", "unknown"),
         "clause_id": detected_clause.get("clause_id", "unknown"),
+        "title": detected_clause.get("title", ""),
+        "clause_type": detected_clause.get("clause_type", "unknown"),
         "page": detected_clause.get("page"),
+        "page_end": detected_clause.get("page_end"),
 
         # Detection information.
         "risk_indicators": indicators,

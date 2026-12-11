@@ -587,3 +587,211 @@ def test_agent_loop_preserves_insufficient_legal_sources():
 
     assert result["human_review_required"] is True
     assert result["status"] == "completed_with_warnings"
+
+
+def test_agent_loop_resolves_nested_artifact_refs_between_tools():
+    class ChainedFakeToolRegistry:
+        tool_names = ["pdf_extract", "contract_understanding"]
+
+        def __init__(self):
+            self.calls = []
+
+        def execute(self, tool_name, arguments):
+            self.calls.append({
+                "tool_name": tool_name,
+                "arguments": arguments,
+            })
+
+            if tool_name == "pdf_extract":
+                return {
+                    "status": "ok",
+                    "text": "Contract extracted successfully",
+                    "pages": 3,
+                }
+
+            if tool_name == "contract_understanding":
+                return {
+                    "status": "ok",
+                    "parties": ["Company A", "Company B"],
+                }
+
+            raise AssertionError(f"Unexpected tool: {tool_name}")
+
+    planner = FakePlanner([
+        {
+            "action": "tool_call",
+            "tool_name": "pdf_extract",
+            "arguments": {"pdf_path": "contract.pdf"},
+            "answer": "",
+            "reason": "Extract the PDF first.",
+        },
+        {
+            "action": "tool_call",
+            "tool_name": "contract_understanding",
+            "arguments": {
+                "extraction_result": {
+                    "full_result": {"$ref": "artifact_1"},
+                    "metadata": {"source": "pdf"},
+                },
+                "previous_results": [
+                    {"$ref": "artifact_1"}
+                ],
+            },
+            "answer": "",
+            "reason": "Understand the extracted contract.",
+        },
+        {
+            "action": "final_answer",
+            "tool_name": "",
+            "arguments": {},
+            "answer": "Contract understanding completed.",
+            "reason": "Both tools completed successfully.",
+        },
+    ])
+
+    registry = ChainedFakeToolRegistry()
+
+    agent = AgentLoop(
+        planner=planner,
+        tool_registry=registry,
+    )
+
+    result = agent.run(
+        "Extract and understand contract.pdf",
+        max_iterations=3,
+    )
+
+    assert result["status"] == "completed"
+    assert result["human_review_required"] is False
+    assert result["tool_calls"] == 2
+
+    assert len(registry.calls) == 2
+
+    second_call = registry.calls[1]
+
+    assert second_call["tool_name"] == "contract_understanding"
+
+    extracted_result = registry.calls[0]["arguments"]
+    assert extracted_result == {"pdf_path": "contract.pdf"}
+
+    resolved = second_call["arguments"]
+
+    assert resolved["extraction_result"]["full_result"] == {
+        "status": "ok",
+        "text": "Contract extracted successfully",
+        "pages": 3,
+    }
+
+    assert resolved["extraction_result"]["metadata"] == {
+        "source": "pdf"
+    }
+
+    assert resolved["previous_results"][0] == {
+        "status": "ok",
+        "text": "Contract extracted successfully",
+        "pages": 3,
+    }
+
+    assert planner.calls[1]["observations"][0]["artifact_ref"] == "artifact_1"
+    assert "artifact_1" in result["artifacts"]
+
+def test_agent_loop_honors_verifier_human_review_without_findings(
+    monkeypatch,
+):
+    from legal_rag.orchestrator import agent_loop as agent_loop_module
+
+    planner = FakePlanner(
+        [
+            {
+                "action": "tool_call",
+                "tool_name": "fake_tool",
+                "arguments": {"input": "contract"},
+                "answer": "",
+                "reason": "Review contract",
+            },
+            {
+                "action": "final_answer",
+                "tool_name": "",
+                "arguments": {},
+                "answer": "Review completed.",
+                "reason": "Review result received",
+            },
+        ]
+    )
+
+    review_artifact = {
+        "coverage": {"complete": True},
+        "risk_assessment": [],
+        "legal_assessment": [],
+        "status": "completed_with_warnings",
+        "human_review_required": True,
+    }
+
+    registry = FakeToolRegistry(result=review_artifact)
+
+    monkeypatch.setattr(
+        agent_loop_module,
+        "verify_contract_review",
+        lambda artifact: {
+            "is_contract_review": True,
+            "valid": True,
+            "findings": [],
+            "human_review_required": True,
+        },
+    )
+
+    agent = AgentLoop(
+        planner=planner,
+        tool_registry=registry,
+    )
+
+    result = agent.run("Analyze this contract")
+
+    assert result["status"] == "completed_with_warnings"
+    assert result["human_review_required"] is True
+    assert result["verification_findings"] == []
+
+
+def test_agent_loop_preserves_contract_review_when_planner_fails():
+    review_artifact = {
+        "status": "incomplete",
+        "coverage": {
+            "complete": False,
+            "total_clauses": 2,
+            "reviewed_clauses": 1,
+        },
+        "contract_analysis": {
+            "clauses": [
+                {"clause_id": "clause_1"},
+                {"clause_id": "clause_2"},
+            ],
+        },
+        "risk_assessment": [
+            {"clause_id": "clause_1"},
+        ],
+        "legal_assessment": [
+            {"clause_id": "clause_1"},
+        ],
+        "human_review_required": True,
+    }
+
+    planner = FakePlanner([
+        {
+            "action": "tool_call",
+            "tool_name": "fake_tool",
+            "arguments": {"input": "contract"},
+            "answer": "",
+            "reason": "Review the contract",
+        },
+    ])
+
+    registry = FakeToolRegistry(result=review_artifact)
+    agent = AgentLoop(planner=planner, tool_registry=registry)
+
+    result = agent.run("Review the full contract")
+
+    assert result["status"] == "incomplete"
+    assert result["human_review_required"] is True
+    assert result["tool_calls"] == 1
+    assert result["artifacts"]["artifact_1"] == review_artifact
+    assert result["decision_trace"][-1]["decision"] == "planner_error"

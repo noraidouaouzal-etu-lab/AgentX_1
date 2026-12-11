@@ -15,7 +15,8 @@ DEFAULT_LLM_MODEL = "gemini-3.5-flash"
 DEFAULT_TOP_K = 3
 # Seuil provisoire issu du prototype sur 6 articles fictifs : a recalibrer.
 DEFAULT_MIN_SCORE = 0.45
-
+DEFAULT_LLM_PROVIDER = "gemini"
+DEFAULT_OPENROUTER_MODEL = "openrouter/free"
 
 class ConfigError(ValueError):
     """Valeur de configuration invalide."""
@@ -29,6 +30,8 @@ class Settings:
     collection_name: str
     embedding_model: str
     llm_model: str
+    llm_provider: str
+    openrouter_model: str
     top_k: int
     min_score: float
 
@@ -56,14 +59,23 @@ def get_settings(env: Mapping[str, str] | None = None) -> Settings:
 
     if not 0 <= min_score <= 1:
        raise ConfigError("LEGAL_RAG_MIN_SCORE doit etre compris entre 0 et 1.")
-
+    llm_provider = env.get("LLM_PROVIDER", DEFAULT_LLM_PROVIDER).strip().lower()
+    if llm_provider not in {"gemini", "openrouter", "cloudflare"}:
+        raise ConfigError("LLM_PROVIDER doit etre 'gemini', 'openrouter' ou 'cloudflare'.")
     return Settings(
         project_root=PROJECT_ROOT,
         kb_dir=PROJECT_ROOT / "data" / "legal_kb",
         chroma_dir=PROJECT_ROOT / "chroma_db",
         collection_name="legal_kb",
-        embedding_model=env.get("LEGAL_RAG_EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL),
+        embedding_model=env.get(
+            "LEGAL_RAG_EMBEDDING_MODEL",
+            DEFAULT_EMBEDDING_MODEL,
+        ),
         llm_model=env.get("GEMINI_MODEL", DEFAULT_LLM_MODEL),
+        llm_provider=llm_provider,
+        openrouter_model=env.get(
+            "OPENROUTER_MODEL", DEFAULT_OPENROUTER_MODEL
+        ).strip(),
         top_k=top_k,
         min_score=min_score,
     )

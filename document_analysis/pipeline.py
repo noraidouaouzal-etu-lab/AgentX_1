@@ -1,10 +1,12 @@
-﻿"""PDF contract analysis coordinated by the autonomous AgentLoop."""
+"""PDF contract analysis coordinated by the autonomous AgentLoop."""
 from __future__ import annotations
 
 from typing import Any
 
 from legal_rag.orchestrator.agent_loop import AgentLoop
 from legal_rag.orchestrator.contract_review import review_contract
+from document_analysis.extraction.pdf_extractor import extract_text_from_pdf
+from document_analysis.understanding.contract_analyzer import detect_jurisdiction
 
 
 def analyze_pdf_contract(
@@ -30,6 +32,16 @@ def analyze_pdf_contract(
     pdf_path = pdf_path.strip()
     jurisdiction = jurisdiction.strip().upper()
 
+    # Infer governing law from explicit PDF text when not supplied.
+    if jurisdiction == "UNKNOWN":
+        try:
+            preflight = extract_text_from_pdf(pdf_path)
+            detected = detect_jurisdiction(
+                preflight.get("full_text", "")
+            )
+            jurisdiction = detected.upper()
+        except FileNotFoundError:
+            jurisdiction = "UNKNOWN"
     task = (
         "Perform a complete legal and risk review of this contract PDF. "
         "Use the contract_review tool as the primary tool. "

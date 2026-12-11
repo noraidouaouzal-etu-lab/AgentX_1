@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from legal_rag.llm import GeminiClient, LLMClient, LLMError
+from legal_rag.llm import get_llm_client, LLMClient, LLMError
 
 
 ALLOWED_ACTIONS = {
@@ -28,7 +28,9 @@ class AgentPlanner:
         self,
         llm_client: LLMClient | None = None,
     ) -> None:
-        self.llm_client = llm_client or GeminiClient()
+        self.llm_client = (
+    llm_client if llm_client is not None else get_llm_client()
+)
 
     @staticmethod
     def _build_prompt(

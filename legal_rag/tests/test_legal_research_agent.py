@@ -510,3 +510,204 @@ def test_quota_error_stops_research_without_adaptive_retry():
 
     assert len(retriever.calls) == 1
     assert evaluator.calls == ["loi_1"]
+
+@pytest.mark.parametrize(
+    "invalid_limit",
+    [0, -1, 1.5, True, None],
+)
+def test_rejects_invalid_max_evaluations_per_attempt(invalid_limit):
+    with pytest.raises(ValueError):
+        LegalResearchAgent(
+            retriever=FakeRetriever([]),
+            relevance_evaluator=FakeRelevanceEvaluator(),
+            max_evaluations_per_attempt=invalid_limit,
+        )
+
+
+def test_evaluation_limit_is_six_per_attempt_and_twelve_total():
+    first_sources = [
+        _source(f"first_{index}")
+        for index in range(10)
+    ]
+
+    retry_sources = [
+        _source(f"retry_{index}")
+        for index in range(10)
+    ]
+
+    class ManySourceRetriever:
+        top_k = 10
+
+        def __init__(self):
+            self.calls = []
+
+        def retrieve(self, query, **kwargs):
+            self.calls.append(query)
+
+            if len(self.calls) == 1:
+                return list(first_sources)
+
+            return list(first_sources) + list(retry_sources)
+
+    retriever = ManySourceRetriever()
+
+    evaluator = FakeRelevanceEvaluator({
+        source.source_id: "irrelevant"
+        for source in first_sources + retry_sources
+    })
+
+    agent = LegalResearchAgent(
+        retriever=retriever,
+        relevance_evaluator=evaluator,
+        filter_by_domain=False,
+        max_evaluations_per_attempt=6,
+    )
+
+    result = agent.research(_sample_clause())
+
+    # The first attempt evaluates only six sources.
+    first_attempt_ids = {
+        source.source_id
+        for source in first_sources[:6]
+    }
+
+    # The retry evaluates only six new sources.
+    retry_attempt_ids = {
+        source.source_id
+        for source in retry_sources[:6]
+    }
+
+    assert len(retriever.calls) == 2
+    assert len(evaluator.calls) == 12
+
+    assert set(evaluator.calls[:6]) == first_attempt_ids
+    assert set(evaluator.calls[6:]) == retry_attempt_ids
+
+    assert len(evaluator.calls) <= 12
+    assert result.sources == []
+
+    assert any(
+        "8 source(s) non évaluée(s)" in limitation
+        for limitation in result.limitations
+    )
+
+
+def test_partial_evaluation_is_reported_when_sources_are_accepted():
+    sources = [
+        _source(f"accepted_{index}")
+        for index in range(8)
+    ]
+
+    retriever = FakeRetriever(sources)
+    retriever.top_k = 8
+
+    evaluator = FakeRelevanceEvaluator()
+
+    agent = LegalResearchAgent(
+        retriever=retriever,
+        relevance_evaluator=evaluator,
+        filter_by_domain=False,
+        max_evaluations_per_attempt=6,
+    )
+
+    result = agent.research(_sample_clause())
+
+    # Only six sources are evaluated and accepted.
+    assert evaluator.calls == [
+        f"accepted_{index}"
+        for index in range(6)
+    ]
+
+    assert result.sources == sources[:6]
+
+    # No adaptive retry is needed because accepted sources exist.
+    assert len(retriever.calls) == 1
+
+    # The two unevaluated sources must be explicitly reported.
+    assert any(
+        "2 source(s) non évaluée(s)" in limitation
+        for limitation in result.limitations
+    )
+
+
+def test_unevaluated_sources_are_not_marked_as_rejected():
+    sources = [
+        _source(f"candidate_{index}")
+        for index in range(8)
+    ]
+
+    retriever = FakeRetriever(sources)
+    retriever.top_k = 8
+
+    evaluator = FakeRelevanceEvaluator({
+        f"candidate_{index}": "irrelevant"
+        for index in range(8)
+    })
+
+    agent = LegalResearchAgent(
+        retriever=retriever,
+        relevance_evaluator=evaluator,
+        filter_by_domain=False,
+        max_evaluations_per_attempt=6,
+    )
+
+    result = agent.research(_sample_clause())
+
+    assert evaluator.calls == [
+        f"candidate_{index}"
+        for index in range(6)
+    ]
+
+    rejection_limitations = [
+        limitation
+        for limitation in result.limitations
+        if "Sources rejetees apres evaluation" in limitation
+    ]
+
+    assert len(rejection_limitations) == 1
+
+    # The rejection report must not claim that candidate_6 or
+    # candidate_7 were evaluated and rejected.
+    assert "candidate_6" not in rejection_limitations[0]
+    assert "candidate_7" not in rejection_limitations[0]
+
+    assert any(
+        "2 source(s) non évaluée(s)" in limitation
+        for limitation in result.limitations
+    )
+
+def test_evaluation_failure_does_not_trigger_adaptive_retry():
+    source = _source()
+
+    class CountingRetriever:
+        top_k = 3
+
+        def __init__(self):
+            self.calls = 0
+
+        def retrieve(self, query, top_k, language=None, jurisdiction=None):
+            self.calls += 1
+            return [source]
+
+    retriever = CountingRetriever()
+    evaluator = FakeRelevanceEvaluator(
+        failures={"loi_1"},
+    )
+
+    agent = LegalResearchAgent(
+        retriever=retriever,
+        relevance_evaluator=evaluator,
+    )
+
+    result = agent.research(_sample_clause())
+
+    assert result.sources == []
+    assert retriever.calls == 1
+    assert any(
+        "evaluation failed" in limitation.lower()
+        for limitation in result.limitations
+    )
+    assert not any(
+        "apres deux tentatives" in limitation.lower()
+        for limitation in result.limitations
+    )

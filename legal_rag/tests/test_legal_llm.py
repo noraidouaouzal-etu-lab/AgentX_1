@@ -108,3 +108,110 @@ def test_gemini_client_reponse_vide_leve_erreur():
 
     with pytest.raises(LLMError):
         client.generate("Test réponse vide")
+
+
+from legal_rag.llm import OpenRouterClient
+
+
+class FakeOpenRouterResponse:
+    def __init__(self, data):
+        self.data = data
+
+    def raise_for_status(self):
+        pass
+
+    def json(self):
+        return self.data
+
+
+class FakeOpenRouterHTTP:
+    def __init__(self, response):
+        self.response = response
+        self.last_request = None
+
+    def post(self, url, headers, json):
+        self.last_request = {
+            "url": url,
+            "headers": headers,
+            "json": json,
+        }
+        return self.response
+
+
+def test_openrouter_generate():
+    fake = FakeOpenRouterHTTP(
+        FakeOpenRouterResponse({
+            "choices": [
+                {"message": {"content": "Analyse terminee"}}
+            ]
+        })
+    )
+
+    client = OpenRouterClient(
+        model="test-model",
+        api_key="test-key",
+        client=fake,
+    )
+
+    result = client.generate("Analyse ce contrat")
+
+    assert result == "Analyse terminee"
+    assert fake.last_request["json"]["model"] == "test-model"
+    assert fake.last_request["headers"]["Authorization"] == "Bearer test-key"
+
+
+def test_openrouter_generate_json():
+    fake = FakeOpenRouterHTTP(
+        FakeOpenRouterResponse({
+            "choices": [
+                {
+                    "message": {
+                        "content": '{"risk": "HIGH"}'
+                    }
+                }
+            ]
+        })
+    )
+
+    client = OpenRouterClient(
+        api_key="test-key",
+        client=fake,
+    )
+
+    assert client.generate_json("Analyse") == {"risk": "HIGH"}
+
+
+def test_openrouter_prompt_vide():
+    client = OpenRouterClient(
+        api_key="test-key",
+        client=FakeOpenRouterHTTP(FakeOpenRouterResponse({})),
+    )
+
+    with pytest.raises(LLMError):
+        client.generate("")
+
+
+def test_openrouter_reponse_invalide():
+    fake = FakeOpenRouterHTTP(
+        FakeOpenRouterResponse({"unexpected": "data"})
+    )
+
+    client = OpenRouterClient(api_key="test-key", client=fake)
+
+    with pytest.raises(LLMError):
+        client.generate("Test")
+
+
+def test_openrouter_reponse_vide():
+    fake = FakeOpenRouterHTTP(
+        FakeOpenRouterResponse({
+            "choices": [
+                {"message": {"content": "  "}}
+            ]
+        })
+    )
+
+    client = OpenRouterClient(api_key="test-key", client=fake)
+
+    with pytest.raises(LLMError):
+        client.generate("Test")

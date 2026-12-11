@@ -26,19 +26,21 @@ RISK_PATTERNS = {
     ],
 
     "unilateral_termination": [
-        r"\bone party may terminate\b",
+
         r"\bcompany may terminate\b",
+        r"\bone party may terminate\b",
         r"\bthe supplier may terminate\b",
-        r"\bune partie peut resilier\b",
+
         r"\ble fournisseur peut resilier\b",
         r"\ble bailleur peut resilier\b",
         r"\ble locataire peut resilier\b",
         r"\bprestataire peut resilier\b",
+        r"\ble client peut resilier\b",
         r"\bprestataire peut mettre fin\b",
-        r"\bpeut resilier le contrat\b",
-        r"\bpeut mettre fin au contrat\b",
-        r"\bpeut resilier immediatement\b",
-        r"\bresilier immediatement le contrat\b",
+
+
+
+
     ],
 
     "unlimited_liability": [
@@ -51,6 +53,9 @@ RISK_PATTERNS = {
         r"\bmeme en cas de faute lourde\b",
         r"\bmeme en cas de dol\b",
         r"\bexclusion totale de responsabilite\b",
+        r"\bexclut toute responsabilite\b",
+        r"\bexclure toute responsabilite\b",
+        r"\bexcluant toute responsabilite\b",
         r"\bsans limite de montant\b",
         r"\bsans plafond de responsabilite\b",
         r"\bresponsable de toute divulgation\b",
@@ -95,7 +100,7 @@ RISK_PATTERNS = {
         r"\bsans delai de preavis\b",
         r"\bsans notification\b",
         r"\bsans justification\b",
-        r"\bsans mise en demeure\b",
+
         r"\bsans delai de regularisation\b",
         r"\bsans procedure\b",
     ],

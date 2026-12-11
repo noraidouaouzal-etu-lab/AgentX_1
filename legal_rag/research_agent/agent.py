@@ -1,4 +1,4 @@
-﻿
+
 """Adaptive legal research agent with strict source validation."""
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from legal_rag.research_agent.relevance_evaluator import (
 from legal_rag.retriever import LegalRetriever
 from legal_rag.schemas import ClauseInput, RetrievedSource
 from legal_rag.llm import LLMQuotaExceededError
+
 
 @dataclass(frozen=True)
 class ResearchResult:
@@ -57,94 +58,200 @@ def source_identity(source: RetrievedSource) -> tuple[str, str, str]:
     )
 
 
+
 def build_search_query(clause: ClauseInput) -> str:
-    """Build an enriched semantic search query."""
+    """Build a focused legal search query for the clause."""
 
-    parts: list[str] = []
+    clause_type = _normalize_query_text(clause.clause_type)
+    clause_text = _normalize_query_text(clause.text)
+    indicators = set(clause.risk_indicators or [])
 
-    if clause.title.strip():
-        parts.append(clause.title.strip())
+    parts = [
+        clause.title.strip(),
+        clause.clause_type.strip(),
+    ]
 
-    if clause.clause_type.strip():
-        parts.append(clause.clause_type.strip())
+    # Termination: Moroccan DOC contractual rules.
+    if clause_type == "termination" or "unilateral_termination" in indicators:
+        parts.extend([
+            "louage de services",
+            "resiliation du contrat de services",
+            "resolution du contrat",
+            "clause resolutoire",
+            "inexecution des obligations",
+            "motifs graves",
+            "resiliation unilaterale",
+        ])
 
-    if clause.reason.strip():
-        parts.append(clause.reason.strip())
-
-    if clause.risk_indicators:
-        parts.append(
-            " ".join(
-                indicator.replace("_", " ")
-                for indicator in clause.risk_indicators
+    # Payment and agreed damages.
+    if clause_type == "payment":
+        has_penalty_or_delay = any(
+            term in clause_text
+            for term in (
+                "penalite",
+                "penalites",
+                "retard",
+                "clause penale",
+                "dommages",
+                "indemnite",
             )
         )
 
-    parts.append(clause.text.strip()[:400])
+        if has_penalty_or_delay:
+            # These expressions closely match the actual DOC wording.
+            parts.extend([
+                "dommages interets convenus",
+                "dommages interets dus a raison du retard dans l execution",
+                "inexecution totale ou partielle de l obligation",
+                "le tribunal peut reduire le montant des dommages interets convenu",
+            ])
+        else:
+            parts.extend([
+                "obligation de paiement",
+                "retard de paiement",
+                "mise en demeure du debiteur",
+                "interets moratoires",
+            ])
 
-    normalized_text = _normalize_query_text(" ".join(parts))
-
-    if any(
-        term in normalized_text
+    # Liability.
+    if clause_type == "liability" or any(
+        term in clause_text
         for term in (
-            "exoneration de responsabilite",
+            "exclut toute responsabilite",
             "exclusion de responsabilite",
+            "exoneration de responsabilite",
+            "exoneration totale",
+            "exoneration",
             "limitation de responsabilite",
             "faute lourde",
             "dol",
         )
     ):
+        parts.extend([
+            "responsabilite contractuelle",
+            "clause d exclusion de responsabilite",
+            "clause limitative de responsabilite",
+            "reparation du prejudice",
+            "dommages et interets",
+            "faute lourde",
+            "dol",
+            "On ne peut stipuler d'avance",
+            "on ne peut exclure la responsabilite pour dol ou faute lourde",
+        ])
+
+    # Confidentiality.
+    if clause_type == "confidentiality":
+        parts.extend([
+            "obligation de confidentialite",
+            "informations confidentielles",
+            "secret professionnel",
+            "divulgation d informations",
+            "obligation de discretion",
+        ])
+
+    if clause.reason.strip():
+        parts.append(clause.reason.strip())
+
+    if indicators:
         parts.append(
-            "Clause d'exoneration ou d'exclusion de responsabilite. "
-            "Faute lourde et dol. "
-            "On ne peut stipuler d'avance qu'on ne sera pas tenu "
-            "de sa faute lourde ou de son dol."
+            " ".join(
+                indicator.replace("_", " ")
+                for indicator in sorted(indicators)
+            )
         )
 
-    return " | ".join(
-        part for part in parts if part
-    )
+    if clause.text.strip():
+        parts.append(clause.text.strip()[:200])
+
+    return " | ".join(part for part in parts if part)
 
 
 def build_retry_query(clause: ClauseInput) -> str:
-    """Build a broader second query based on the clause type."""
+    """Build a focused second query using official DOC terminology."""
 
     clause_type = _normalize_query_text(clause.clause_type)
+    clause_text = _normalize_query_text(clause.text)
 
-    expansions = {
-        "termination": (
-            "resiliation rupture resolution du contrat "
-            "preavis mise en demeure conditions et effets"
-        ),
-        "liability": (
-            "responsabilite contractuelle dommages reparation "
-            "exoneration limitation faute lourde dol"
-        ),
-        "payment": (
-            "paiement obligations echeances retard penalites "
-            "interets moratoires"
-        ),
-        "confidentiality": (
-            "confidentialite secret professionnel divulgation "
-            "protection des informations"
-        ),
-    }
+    if clause_type == "payment":
+        if any(
+            term in clause_text
+            for term in (
+                "penalite",
+                "penalites",
+                "retard",
+                "clause penale",
+                "dommages",
+                "indemnite",
+            )
+        ):
+            extra_terms = (
+                "dommages interets convenus "
+                "dommages interets a raison du retard dans execution "
+                "inexecution totale ou partielle de obligation "
+                "tribunal reduire montant dommages interets convenu "
+                "article 263 article 264 DOC"
+            )
+        else:
+            extra_terms = (
+                "obligation de paiement "
+                "mise en demeure du debiteur "
+                "retard dans execution de obligation "
+                "dommages interets article 263 DOC"
+            )
 
-    extra_terms = expansions.get(
-        clause_type,
-        "obligations contractuelles execution validite "
-        "conditions sanctions responsabilite",
-    )
+    elif clause_type == "termination":
+        extra_terms = (
+            "louage de services fin du contrat "
+            "resolution judiciaire clause resolutoire "
+            "inexecution des obligations motifs graves "
+            "resiliation abusive sans motifs plausibles"
+        )
+
+    elif clause_type == "liability":
+        extra_terms = (
+            "responsabilite contractuelle "
+            "reparation du prejudice dommages et interets "
+            "faute lourde dol "
+            "clause exclusion limitation responsabilite"
+        )
+
+    elif clause_type == "confidentiality":
+        extra_terms = (
+            "secret professionnel obligation de discretion "
+            "divulgation non autorisee informations confidentielles "
+            "responsabilite en cas de divulgation"
+        )
+
+    else:
+        extra_terms = (
+            "obligations contractuelles execution "
+            "inexecution sanctions responsabilite"
+        )
+
+    if any(
+        term in clause_text
+        for term in (
+            "exclut toute responsabilite",
+            "exclusion de responsabilite",
+            "exoneration de responsabilite",
+        )
+    ):
+        extra_terms += (
+            " exclusion de responsabilite "
+            "limitation de responsabilite faute lourde dol"
+        )
 
     return " ".join(
         part
         for part in (
             clause.title,
             clause.clause_type,
-            clause.text[:300],
             extra_terms,
+            clause.text[:160],
         )
         if part
     ).strip()
+
 
 
 def build_adaptive_retry_query(
@@ -279,7 +386,17 @@ class LegalResearchAgent:
         filter_by_language: bool = False,
         filter_by_jurisdiction: bool = True,
         filter_by_domain: bool = True,
+        max_evaluations_per_attempt: int = 6,
     ) -> None:
+
+        if (
+            isinstance(max_evaluations_per_attempt, bool)
+            or not isinstance(max_evaluations_per_attempt, int)
+            or max_evaluations_per_attempt <= 0
+        ):
+            raise ValueError(
+                "max_evaluations_per_attempt must be a positive integer."
+            )
 
         self.retriever = retriever or LegalRetriever()
 
@@ -290,6 +407,7 @@ class LegalResearchAgent:
         self.filter_by_language = filter_by_language
         self.filter_by_jurisdiction = filter_by_jurisdiction
         self.filter_by_domain = filter_by_domain
+        self.max_evaluations_per_attempt = max_evaluations_per_attempt
 
     def _filter_sources(
         self,
@@ -323,13 +441,22 @@ class LegalResearchAgent:
         self,
         clause: ClauseInput,
         candidates: list[RetrievedSource],
-    ) -> tuple[list[RetrievedSource], list[str]]:
-        """Evaluate the legal relevance of each candidate."""
+    ) -> tuple[list[RetrievedSource], list[str], list[str], int]:
+        """Evaluate candidates and distinguish technical failures from rejections."""
 
         accepted: list[RetrievedSource] = []
         rejected: list[str] = []
+        evaluation_failures: list[str] = []
 
-        for source in candidates:
+        evaluation_limit = self.max_evaluations_per_attempt
+        candidates_to_evaluate = candidates[:evaluation_limit]
+
+        unevaluated_count = max(
+            0,
+            len(candidates) - len(candidates_to_evaluate),
+        )
+
+        for source in candidates_to_evaluate:
             try:
                 assessment = self.relevance_evaluator.evaluate(
                     clause,
@@ -337,14 +464,12 @@ class LegalResearchAgent:
                 )
 
             except LLMQuotaExceededError:
-                # Do not classify quota exhaustion as source rejection.
                 raise
 
             except Exception as exc:
-                rejected.append(
-                    f"Source '{source.source_id}' rejected: "
-                    f"relevance evaluation failed "
-                    f"({type(exc).__name__})."
+                evaluation_failures.append(
+                    f"Source '{source.source_id}': "
+                    f"relevance evaluation failed ({type(exc).__name__})."
                 )
                 continue
 
@@ -353,11 +478,15 @@ class LegalResearchAgent:
             else:
                 rejected.append(
                     f"Source '{source.source_id}' rejected as "
-                    f"'{assessment.relevance}': "
-                    f"{assessment.reason}"
+                    f"'{assessment.relevance}': {assessment.reason}"
                 )
 
-        return accepted, rejected
+        return (
+            accepted,
+            rejected,
+            evaluation_failures,
+            unevaluated_count,
+        )
 
     def research(self, clause: ClauseInput) -> ResearchResult:
         """Research a clause with one feedback-driven retry."""
@@ -385,6 +514,9 @@ class LegalResearchAgent:
             else target_k
         )
 
+        # Track unevaluated sources across both attempts.
+        total_unevaluated = 0
+
         # First retrieval attempt.
         raw_sources = self.retriever.retrieve(
             query,
@@ -399,15 +531,20 @@ class LegalResearchAgent:
             fetch_k,
         )
 
-        accepted_sources, relevance_rejections = (
-            self._evaluate_sources(
-                clause,
-                domain_sources,
-            )
+        (
+            accepted_sources,
+            relevance_rejections,
+            evaluation_failures,
+            first_unevaluated_count,
+        ) = self._evaluate_sources(
+            clause,
+            domain_sources,
         )
 
-        # Adaptive retry based on rejection feedback.
-        if not accepted_sources:
+        total_unevaluated += first_unevaluated_count
+
+        # Do not retry when relevance evaluation failed technically.
+        if not accepted_sources and not evaluation_failures:
 
             rejection_feedback = (
                 domain_rejections + relevance_rejections
@@ -445,30 +582,48 @@ class LegalResearchAgent:
                 )
             )
 
-            domain_rejections.extend(
-                retry_domain_rejections
-            )
+            domain_rejections.extend(retry_domain_rejections)
 
-            retry_accepted, retry_relevance_rejections = (
-                self._evaluate_sources(
-                    clause,
-                    retry_domain_sources,
-                )
+            (
+                retry_accepted,
+                retry_relevance_rejections,
+                retry_evaluation_failures,
+                retry_unevaluated_count,
+            ) = self._evaluate_sources(
+                clause,
+                retry_domain_sources,
             )
 
             accepted_sources.extend(retry_accepted)
-
-            relevance_rejections.extend(
-                retry_relevance_rejections
-            )
+            relevance_rejections.extend(retry_relevance_rejections)
+            evaluation_failures.extend(retry_evaluation_failures)
+            total_unevaluated += retry_unevaluated_count
 
         # Final validation and limitations.
         accepted_sources = accepted_sources[:target_k]
 
         limitations: list[str] = []
 
-        if not accepted_sources:
+        if total_unevaluated > 0:
+            limitations.append(
+                f"Évaluation partielle : {total_unevaluated} "
+                "source(s) non évaluée(s) en raison de la limite "
+                "configurée par tentative. Ces sources ne sont pas "
+                "considérées comme juridiquement non pertinentes."
+            )
 
+        if evaluation_failures:
+            limitations.append(
+                "Évaluation de pertinence interrompue : une erreur "
+                "technique a empêché la validation de certaines sources. "
+                "Leur pertinence juridique n'a pas pu être établie."
+            )
+            limitations.append(
+                "Détails des erreurs : "
+                + " | ".join(evaluation_failures[:3])
+            )
+
+        if not accepted_sources and not evaluation_failures:
             limitations.append(
                 "Aucune source n'a passe la validation de pertinence "
                 "juridique apres deux tentatives de recherche. "
@@ -492,7 +647,7 @@ class LegalResearchAgent:
                     f"Juridiction ciblee: {jurisdiction}."
                 )
 
-        elif any(
+        if any(
             source.source_type == "benchmark_dataset"
             for source in accepted_sources
         ):
@@ -500,7 +655,6 @@ class LegalResearchAgent:
                 "Certaines sources proviennent d'un dataset de benchmark "
                 "et non d'un texte juridique officiel."
             )
-
         return ResearchResult(
             query=query,
             sources=accepted_sources,

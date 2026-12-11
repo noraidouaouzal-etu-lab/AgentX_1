@@ -224,3 +224,10 @@ __marimo__/
 
 # ChromaDB local data
 chroma_db/
+
+# Local secrets and temporary files
+/code
+.vscode/
+*.bak
+*_backup*.py
+/contarcte/

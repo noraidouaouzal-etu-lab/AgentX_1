@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import time
+import httpx
 from typing import Any, Protocol
 
 from dotenv import load_dotenv
@@ -242,3 +243,295 @@ class GeminiClient:
         raw = self.generate(prompt)
 
         return parse_json_response(raw)
+
+
+
+class OpenRouterClient:
+    """Client OpenRouter compatible avec l'interface LLMClient."""
+
+    API_URL = "https://openrouter.ai/api/v1/chat/completions"
+
+    def __init__(
+        self,
+        model: str = "openrouter/free",
+        api_key: str | None = None,
+        client: Any = None,
+        timeout: float = 30.0,
+    ) -> None:
+        self.model = model
+        self.api_key = (api_key or os.getenv("OPENROUTER_API_KEY", "")).strip()
+        self._client = (
+    client if client is not None else httpx.Client(timeout=timeout)
+)
+
+        if not self.api_key:
+            raise LLMError(
+                "Cle OPENROUTER_API_KEY manquante. "
+                "Ajoute-la dans ton fichier .env."
+            )
+
+    def generate(self, prompt: str) -> str:
+        if not prompt or not prompt.strip():
+            raise LLMError("Le prompt ne peut pas etre vide.")
+
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+
+        payload = {
+            "model": self.model,
+            "messages": [
+                {"role": "user", "content": prompt},
+            ],
+        }
+
+        try:
+            response = self._client.post(
+                self.API_URL,
+                headers=headers,
+                json=payload,
+            )
+            response.raise_for_status()
+            data = response.json()
+
+        except httpx.HTTPError as exc:
+            raise LLMError(
+                f"Echec de la requete OpenRouter : {type(exc).__name__}"
+            ) from exc
+        except ValueError as exc:
+            raise LLMError(
+                "Reponse OpenRouter JSON invalide."
+            ) from exc
+
+        try:
+            content = data["choices"][0]["message"]["content"]
+        except (KeyError, IndexError, TypeError) as exc:
+            raise LLMError(
+                "Structure de reponse OpenRouter invalide."
+            ) from exc
+
+        if not isinstance(content, str) or not content.strip():
+            raise LLMError("OpenRouter a retourne une reponse vide.")
+
+        return content.strip()
+
+    def generate_json(self, prompt: str) -> dict[str, Any]:
+        return parse_json_response(self.generate(prompt))
+
+
+
+
+class CloudflareClient:
+    """Client Cloudflare Workers AI utilisant l'endpoint natif."""
+
+    API_URL = (
+        "https://api.cloudflare.com/client/v4/accounts/"
+        "{account_id}/ai/run/{model}"
+    )
+
+    def __init__(
+        self,
+        account_id: str,
+        api_token: str,
+        model: str = "@cf/meta/llama-3.1-8b-instruct",
+        client: Any = None,
+        timeout: float = 60.0,
+    ) -> None:
+        self.account_id = account_id.strip()
+        self.api_token = api_token.strip()
+        self.model = model
+        self._client = (
+            client if client is not None
+            else httpx.Client(timeout=timeout)
+        )
+
+        if not self.account_id:
+            raise LLMError("CLOUDFLARE_ACCOUNT_ID manquant.")
+
+        if not self.api_token:
+            raise LLMError("CLOUDFLARE_API_TOKEN manquant.")
+
+    def generate(self, prompt: str) -> str:
+        if not prompt or not prompt.strip():
+            raise LLMError("Le prompt ne peut pas etre vide.")
+
+        url = self.API_URL.format(
+            account_id=self.account_id,
+            model=self.model,
+        )
+
+        headers = {
+            "Authorization": f"Bearer {self.api_token}",
+            "Content-Type": "application/json",
+        }
+
+        payload = {
+            "messages": [
+                {"role": "user", "content": prompt},
+            ],
+        }
+
+        try:
+            response = self._client.post(
+                url,
+                headers=headers,
+                json=payload,
+            )
+            response.raise_for_status()
+            data = response.json()
+
+        except httpx.HTTPError as exc:
+            logger.error(
+                "Cloudflare request failed | error=%s",
+                type(exc).__name__,
+            )
+            raise LLMError(
+                f"Echec de la requete Cloudflare : {type(exc).__name__}"
+            ) from exc
+
+        except ValueError as exc:
+            raise LLMError(
+                "Reponse Cloudflare JSON invalide."
+            ) from exc
+
+        if data.get("success") is False:
+            raise LLMError("Cloudflare a retourne une erreur API.")
+
+        result = data.get("result") or {}
+        content = result.get("response")
+
+        if not content:
+            try:
+                content = result["choices"][0]["message"]["content"]
+            except (KeyError, IndexError, TypeError):
+                content = None
+
+        if not isinstance(content, str) or not content.strip():
+            raise LLMError(
+                "Cloudflare a retourne une reponse vide ou invalide."
+            )
+
+        return content.strip()
+
+
+    def generate_json(self, prompt: str) -> dict[str, Any]:
+        """Genere un objet JSON avec le mode JSON natif Cloudflare."""
+
+        if not prompt or not prompt.strip():
+            raise LLMError("Le prompt ne peut pas etre vide.")
+
+        url = self.API_URL.format(
+            account_id=self.account_id,
+            model=self.model,
+        )
+
+        headers = {
+            "Authorization": f"Bearer {self.api_token}",
+            "Content-Type": "application/json",
+        }
+
+        payload = {
+            "messages": [
+                {"role": "user", "content": prompt},
+            ],
+            "response_format": {"type": "json_object"},
+            "max_tokens": 2048,
+            "temperature": 0,
+        }
+
+        try:
+            response = self._client.post(
+                url,
+                headers=headers,
+                json=payload,
+            )
+            response.raise_for_status()
+            data = response.json()
+
+        except httpx.HTTPError as exc:
+            logger.error(
+                "Cloudflare JSON request failed | error=%s",
+                type(exc).__name__,
+            )
+            raise LLMError(
+                f"Echec de la requete JSON Cloudflare : {type(exc).__name__}"
+            ) from exc
+
+        except ValueError as exc:
+            raise LLMError(
+                "Reponse Cloudflare JSON invalide."
+            ) from exc
+
+        if data.get("success") is False:
+            raise LLMError("Cloudflare a retourne une erreur API.")
+
+        result = data.get("result") or {}
+        content = result.get("response")
+
+        if content is None:
+            try:
+                content = result["choices"][0]["message"]["content"]
+            except (KeyError, IndexError, TypeError):
+                content = None
+
+        if isinstance(content, dict):
+            return content
+
+        if isinstance(content, str) and content.strip():
+            parsed = parse_json_response(content)
+            if not isinstance(parsed, dict):
+                raise LLMError(
+                    "La reponse Cloudflare doit etre un objet JSON."
+                )
+            return parsed
+
+        raise LLMError("Cloudflare a retourne un JSON vide ou invalide.")
+
+
+
+
+def get_llm_client() -> LLMClient:
+    """Construit le client LLM selon le fournisseur configure."""
+
+    settings = get_settings()
+
+    if settings.llm_provider == "gemini":
+        return GeminiClient()
+
+    if settings.llm_provider == "openrouter":
+        api_key = os.getenv("OPENROUTER_API_KEY", "").strip()
+        if not api_key:
+            raise LLMError(
+                "Cle OPENROUTER_API_KEY manquante. "
+                "Ajoute-la dans ton fichier .env."
+            )
+
+        return OpenRouterClient(
+            model=settings.openrouter_model,
+            api_key=api_key,
+        )
+    if settings.llm_provider == "cloudflare":
+        account_id = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
+        api_token = os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
+
+        if not account_id:
+            raise LLMError(
+                "CLOUDFLARE_ACCOUNT_ID manquant dans le fichier .env."
+            )
+
+        if not api_token:
+            raise LLMError(
+                "CLOUDFLARE_API_TOKEN manquant dans le fichier .env."
+            )
+
+        return CloudflareClient(
+            account_id=account_id,
+            api_token=api_token,
+            model=os.getenv(
+                "CLOUDFLARE_MODEL",
+                "@cf/meta/llama-3.1-8b-instruct",
+            ).strip(),
+        )
+
+    raise LLMError("Fournisseur LLM non pris en charge.")

@@ -55,3 +55,32 @@ def test_normal_clause_has_no_risk():
     )
     assert result["risk_indicators"] == []
     assert result["risk_level"] == "LOW"
+def test_general_waiver_has_nonzero_risk_score():
+    result = analyze(
+        "Le Preneur renonce à toute réclamation, "
+        "y compris en cas de manquement du Bailleur."
+    )
+
+    assert "general_waiver_of_claims" in result["risk_indicators"]
+    assert result["risk_score"] == 2
+    assert result["risk_level"] == "MEDIUM"
+
+
+def test_ambiguous_renewal_has_nonzero_risk_score():
+    result = analyze(
+        "Le contrat est renouvelé par tacite reconduction."
+    )
+
+    assert "ambiguous_renewal_terms" in result["risk_indicators"]
+    assert result["risk_score"] >= 1
+
+
+def test_exclut_toute_responsabilite_is_detected():
+    result = analyze(
+        "Le Prestataire exclut toute responsabilité "
+        "pour les dommages résultant de l'exécution du contrat."
+    )
+
+    assert "unlimited_liability" in result["risk_indicators"]
+    assert result["risk_score"] > 0
+    assert result["risk_level"] != "LOW"
