@@ -231,3 +231,7 @@ chroma_db/
 *.bak
 *_backup*.py
 /contarcte/
+# Local ChromaDB validation databases
+chroma_rebuild_test/
+chroma_builder_validation/
+chroma_test/
